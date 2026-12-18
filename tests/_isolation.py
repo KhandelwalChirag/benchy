@@ -160,7 +160,7 @@ class IsolationGuard:
         raise), while a sanctioned operator restart -- ``benchy-service
         restart`` -- must not turn an unrelated PR red. ``strict`` makes the
         report fatal for an audit that wants it; either way the caller prints
-        the line, and the gate captures stderr into ``ops/reports/ci/*.log``.
+        the line, and the gate captures stderr into its CI log.
         """
         if not self.before:
             return ""  # nothing was listening, or this host cannot tell

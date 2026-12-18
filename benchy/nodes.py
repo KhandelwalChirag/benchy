@@ -383,7 +383,7 @@ class SSHNodeAgent:
     }
 
     def __init__(self, node_id: str = "node_ssh_1", *, host: str = "", user: str = ""):
-        from evalops.exec.ssh import SSHProvider
+        from benchy.kernel.exec.ssh import SSHProvider
 
         self.node_id = node_id
         self._provider = SSHProvider(host=host or None, user=user or None) \
@@ -413,7 +413,7 @@ class SSHNodeAgent:
     def exec(self, sandbox_id: str, cmd: str, *, timeout: int = 300) -> Any:
         sandbox = self._sandboxes.get(sandbox_id)
         if sandbox is None:
-            from evalops.exec.base import SandboxError
+            from benchy.kernel.exec.base import SandboxError
 
             raise SandboxError(f"unknown sandbox on node {self.node_id}: {sandbox_id}")
         return sandbox.exec(cmd, timeout=timeout)
@@ -739,10 +739,10 @@ class LocalNodeManager:
 
         ``recipe`` is a mapping with ``environment`` / ``resources`` /
         ``seed_files`` / ``purpose`` keys (benchy shape) or a full
-        :class:`evalops.core.recipe.Recipe` translated into that shape.
+        :class:`benchy.kernel.core.recipe.Recipe` translated into that shape.
         """
         if self.groups_manager is None:
-            from evalops.exec.base import SandboxError
+            from benchy.kernel.exec.base import SandboxError
 
             raise SandboxError(
                 "create_group requires a GroupManager; this NodeManager was "

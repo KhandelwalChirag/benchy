@@ -6,12 +6,12 @@ import json
 
 import pytest
 
-from evalops.core.events import EventLog
-from evalops.core.evidence import ArtifactStore, RunManifest, export_bundle, verify_bundle
-from evalops.core.hashing import canonical_json, hash_fs_map, hash_json, hash_tree, sha256_text
-from evalops.core.models import FailureClass, TrialState, can_transition, is_excludable
-from evalops.core.secretstore import SecretStore
-from evalops.core.taxonomy import classify
+from benchy.kernel.core.events import EventLog
+from benchy.kernel.core.evidence import ArtifactStore, RunManifest, export_bundle, verify_bundle
+from benchy.kernel.core.hashing import canonical_json, hash_fs_map, hash_json, hash_tree, sha256_text
+from benchy.kernel.core.models import FailureClass, TrialState, can_transition, is_excludable
+from benchy.kernel.core.secretstore import SecretStore
+from benchy.kernel.core.taxonomy import classify
 
 
 # --------------------------------------------------------------------- hashing
@@ -227,8 +227,8 @@ def test_classify_unknown_scope_raises():
 
 def test_recipe_identity_includes_the_starting_workspace():
     """A different seed tree is a different environment, not the same recipe."""
-    from evalops.core.models import Task
-    from evalops.core.recipe import Recipe
+    from benchy.kernel.core.models import Task
+    from benchy.kernel.core.recipe import Recipe
 
     task = Task(task_id="seed", files={"a.py": "print(1)\n"})
     recipe = Recipe.from_task(task)
@@ -239,9 +239,9 @@ def test_recipe_identity_includes_the_starting_workspace():
 
 
 def test_fake_provider_seeds_task_files_into_the_workspace():
-    from evalops.core.models import Task
-    from evalops.core.recipe import Recipe
-    from evalops.exec.fake import FakeProvider
+    from benchy.kernel.core.models import Task
+    from benchy.kernel.core.recipe import Recipe
+    from benchy.kernel.exec.fake import FakeProvider
 
     task = Task(task_id="seed", files={"pkg/mod.py": "VALUE = 1\n"})
     sandbox = FakeProvider().create(Recipe.from_task(task), "agent")

@@ -205,7 +205,7 @@ execution.
 ```
 
 Fixture: `tests/fixtures/upgrade/v2.0.0/` — a real `benchy demo` home from
-`evalops 2.0.0`, frozen as a portable SQLite dump plus its self-contained
+version 2.0.0, frozen as a portable SQLite dump plus its self-contained
 evidence bundle. The test:
 
 1. restores the dump into a fresh home and copies the bundle into the run dir;
@@ -381,8 +381,8 @@ PYTHON=.venv/bin/python bash scripts/release/build_release.sh
 ```
 
 This gate checks that `pyproject.toml`, `benchy.__version__`,
-`evalops.__version__`, `uv.lock`, and the exported OpenAPI `info.version` agree;
-builds `dist/evalops-<version>-py3-none-any.whl` and `.tar.gz` with `uv build`;
+`benchy.kernel.__version__`, `uv.lock`, and the exported OpenAPI `info.version`
+agree; builds `dist/benchy-<version>-py3-none-any.whl` and `.tar.gz` with `uv build`;
 writes `SHA256SUMS`; generates the CycloneDX SBOM under
 `docs/release/<version>/`; and installs the wheel into a throwaway virtualenv,
 where it runs `benchy --version`, `benchy doctor`, and an import check from a

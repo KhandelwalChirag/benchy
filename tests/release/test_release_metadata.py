@@ -29,7 +29,7 @@ def test_version_is_consistent_across_package_lock_and_openapi() -> None:
     version = _version()
     assert re.fullmatch(r"\d+\.\d+\.\d+", version), version
 
-    for module in ("benchy", "evalops"):
+    for module in ("benchy", "benchy/kernel"):
         match = re.search(
             r'^__version__\s*=\s*"([^"]+)"',
             _read(f"{module}/__init__.py"),
@@ -42,7 +42,7 @@ def test_version_is_consistent_across_package_lock_and_openapi() -> None:
     locked = [
         item["version"]
         for item in lock.get("package", [])
-        if item.get("name") == "evalops" and (item.get("source") or {}).get("editable")
+        if item.get("name") == "benchy" and (item.get("source") or {}).get("editable")
     ]
     assert locked == [version], locked
 
@@ -81,18 +81,18 @@ def test_changelog_has_a_dated_release_section_and_honest_status() -> None:
         assert feature in lowered, feature
 
 
-def test_release_notes_and_inventory_exist_for_the_current_version() -> None:
+def test_release_inventory_exists_for_the_current_version() -> None:
     version = _version()
-    notes = ROOT / "docs" / f"RELEASE-{version}.md"
-    assert notes.exists(), notes
-    text = notes.read_text(encoding="utf-8").lower()
-    for term in ("sha256", "sbom", "unsigned", "oss-008", "oss-009", "tag"):
+    progress = ROOT / "docs" / "PROGRESS.md"
+    assert progress.exists(), progress
+    text = progress.read_text(encoding="utf-8").lower()
+    for term in ("2.1.0", "unsigned", "unpublished", "onboarding"):
         assert term in text, term
 
     release_dir = ROOT / "docs" / "release" / version
     checksums = (release_dir / "SHA256SUMS").read_text(encoding="utf-8")
-    wheel = f"evalops-{version}-py3-none-any.whl"
-    sdist = f"evalops-{version}.tar.gz"
+    wheel = f"benchy-{version}-py3-none-any.whl"
+    sdist = f"benchy-{version}.tar.gz"
     lines = [line.split() for line in checksums.splitlines() if line.strip()]
     assert len(lines) == 2, checksums
     assert {line[1] for line in lines} == {wheel, sdist}
@@ -106,7 +106,7 @@ def test_sbom_is_honest_cyclonedx_derived_from_the_lockfile() -> None:
     payload = json.loads(path.read_text(encoding="utf-8"))
     assert payload["bomFormat"] == "CycloneDX"
     assert payload["specVersion"] == "1.5"
-    assert payload["metadata"]["component"]["name"] == "evalops"
+    assert payload["metadata"]["component"]["name"] == "benchy"
     assert payload["metadata"]["component"]["version"] == version
     assert len(payload["components"]) >= 20
 

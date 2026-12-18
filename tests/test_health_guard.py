@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from evalops.cli import health_gate
+from benchy.kernel.cli import health_gate
 
 
 def test_missing_health_report_does_not_block():

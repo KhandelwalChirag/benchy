@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from evalops.report.compare import compare_runs, render_markdown, to_dict
+from benchy.kernel.report.compare import compare_runs, render_markdown, to_dict
 
 
 def write_run(
@@ -134,7 +134,7 @@ def test_config_falls_back_to_the_event_log(tmp_path):
 
 def test_per_test_results_are_read_from_the_bundle(tmp_path):
     """A task verdict says FAIL; the verifier's own report says *how*."""
-    from evalops.report.compare import load_test_results
+    from benchy.kernel.report.compare import load_test_results
 
     run = write_run(tmp_path, "a", [result("t1", "FAIL")])
     sha = "a" * 64
@@ -164,7 +164,7 @@ def test_per_test_results_are_read_from_the_bundle(tmp_path):
 
 
 def test_missing_bundle_is_not_an_error(tmp_path):
-    from evalops.report.compare import load_test_results
+    from benchy.kernel.report.compare import load_test_results
 
     run = write_run(tmp_path, "a", [result("t1", "PASS")])
     assert load_test_results(run) == {}

@@ -27,7 +27,7 @@ from benchy.context import AppContext
 from benchy.errors import Conflict
 from benchy.planted import run_planted_failure
 from benchy.report import build_summary
-from evalops.report.compare import compare_runs
+from benchy.kernel.report.compare import compare_runs
 
 
 def _two_contexts(settings: Settings) -> tuple[AppContext, AppContext]:
@@ -288,12 +288,10 @@ def test_compare_still_pairs_two_bundles_from_one_build(tmp_path):
 # -- one home per worker, and the nightly gate keeps its own -----------------
 #
 # `claim_home` refuses *any* second worker, which is right for the queue but
-# broke the documented gate: `ops/prompts/qa-nightly.md` ran `benchy demo` on
-# the default home, which the live service's worker owns, so every nightly fire
-# would fail step 3. The gate now gives demo a home of its own; these tests pin
-# both halves — the gate sequence stays green, and a demo that *does* target a
-# busy home refuses instead of starting a second worker or reporting a false
-# empty result.
+# broke the old nightly gate: it ran `benchy demo` on the default home, which
+# a live worker owns. The demo path now gives itself a fresh home, and a demo
+# that *does* target a busy home refuses instead of starting a second worker
+# or reporting a false empty result.
 
 
 def _demo_settings(home):
@@ -338,86 +336,6 @@ def test_a_demo_targeting_a_busy_home_fails_closed(settings):
         assert str(os.getpid()) in detail
     finally:
         owner.close()
-
-
-def test_the_nightly_gate_runs_the_demo_in_its_own_home():
-    """The prompt and the one-worker guard cannot drift apart again."""
-    prompt = (
-        Path(__file__).resolve().parents[2] / "ops" / "prompts" / "qa-nightly.md"
-    ).read_text(encoding="utf-8")
-    demo_lines = [line for line in prompt.splitlines() if "benchy demo --" in line or ("benchy demo" in line and "bin/benchy demo" in line)]
-
-    assert demo_lines, "qa-nightly.md no longer documents the demo gate"
-    for line in demo_lines:
-        assert "--home" in line, (
-            "the demo gate must run in its own home: the default home is owned by "
-            "the live service's worker and one home admits one worker (t_84f3c7ef)"
-        )
-
-
-def test_the_nightly_prompt_routes_every_wsl_command_through_exec():
-    """A `wsl` line the default shell re-parses measures a tree it did not choose.
-
-    `wsl bash -lc 'WT=… && cd "$WT"'` reaches bash with `$WT` already eaten by
-    WSL's *default* shell: the step-2 pin aborted `rc=134` and every gate line
-    exited `127` (`bash: line 1: -m: command not found`) on 2026-12-10
-    (`t_7c11c3ce`). The prompt was fixed by hand to `wsl -e`; this test is what
-    stops the next edit from putting `wsl bash -lc` back.
-    """
-    prompt = (
-        Path(__file__).resolve().parents[2] / "ops" / "prompts" / "qa-nightly.md"
-    ).read_text(encoding="utf-8")
-    commanded = [
-        line.strip() for line in prompt.splitlines() if line.strip().startswith("wsl ")
-    ]
-    assert commanded, "qa-nightly.md no longer routes any command through `wsl`"
-
-    problems: list[str] = []
-
-    # 1. Every `wsl` command line hands argv straight to bash.
-    for line in commanded:
-        if line.startswith("wsl -e bash -lc"):
-            continue
-        # Sole exception: `make` installs as root and that line names no variable.
-        if line.startswith("wsl -u root bash -lc") and "apt-get" in line:
-            continue
-        problems.append(
-            f"`{line}` runs a wsl command without `-e`: a variable assigned inside "
-            "`wsl bash -lc '…'` is expanded by WSL's default shell and arrives "
-            "empty; use `wsl -e bash -lc`"
-        )
-
-    # 2. The pin block prints exactly one line — the SHA.
-    pin_lines = [line for line in commanded if "git worktree add" in line]
-    assert pin_lines, "qa-nightly.md no longer pins a tree with `git worktree add`"
-    for line in pin_lines:
-        # Only the `add` clause is measured: `2>/dev/null` earlier on the same line
-        # belongs to the sibling `git worktree remove`, and would satisfy a check on
-        # the whole line while the add clause's own redirect went missing (round 1).
-        tail = line[line.index("git worktree add") :]
-        if "--quiet" not in tail:
-            problems.append(
-                f"`{line}` — the pin must pass `--quiet`: `git worktree add` writes "
-                "`Preparing worktree …` / `HEAD is now at …` to stdout, so the PIN "
-                "block returns prose instead of the SHA (`2>/dev/null` only drops "
-                "the stderr progress)"
-            )
-        if "2>/dev/null" not in tail:
-            problems.append(
-                f"`{line}` — the pin must silence git's stderr with `2>/dev/null`: "
-                "the `Updating files: N%` progress buries the one line that is the pin"
-            )
-
-    # 3. `pin12` is literal: the first 12 characters, never the first 7.
-    pin12_at = prompt.find("pin12")
-    assert pin12_at != -1, "qa-nightly.md no longer names `pin12`"
-    if "first 12 characters" not in prompt[max(0, pin12_at - 400) : pin12_at + 400]:
-        problems.append(
-            "qa-nightly.md must define `pin12` as the first 12 characters next to "
-            "its name (the name is literal — it once read \"first 7 as `pin12`\")"
-        )
-
-    assert not problems, "\n\n".join(problems)
 
 
 def test_a_busy_home_is_a_refusal_not_an_empty_queue(settings):

@@ -128,7 +128,7 @@ def _execution_owner(context: AppContext, run_id: str) -> bool:
             f"{build_info.describe(other.get('build'))} (pid {other.get('pid')}) "
             f"while this process is {build_info.describe(mine)}. A run must not be "
             "finalised by a different build; stop that worker "
-            "(ops/bin/benchy-service stop) and re-run."
+            "stop the other worker and re-run."
         )
     return bool(live) or context.worker.running
 

@@ -229,8 +229,8 @@ an install can be proven without a key or a network:
 10. `benchy verify <bundle>` recomputes the manifest digest and every artifact
     hash without the API or the original database.
 
-Each acceptance test in [16-mvp-acceptance.md](benchy/16-mvp-acceptance.md) maps
-to an executable test; see [20-implementation.md](benchy/20-implementation.md).
+The acceptance path maps to executable tests under `tests/benchy`; the current
+evidence snapshot is in [PROGRESS.md](PROGRESS.md).
 
 ## 7. CLI-only path
 

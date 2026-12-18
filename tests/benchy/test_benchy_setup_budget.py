@@ -232,7 +232,7 @@ def test_comparability_key_changes_with_applied_step_limit(
     context, frozen_harness, tmp_path
 ):
     from benchy.report import build_summary
-    from evalops.report.compare import compare_runs
+    from benchy.kernel.report.compare import compare_runs
 
     keys: list[str] = []
     dirs = []

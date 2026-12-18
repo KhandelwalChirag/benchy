@@ -13,9 +13,9 @@ import os
 
 import pytest
 
-from evalops.exec.base import SandboxError
-from evalops.exec.fake import FakeProvider
-from evalops.provider_contract import (
+from benchy.kernel.exec.base import SandboxError
+from benchy.kernel.exec.fake import FakeProvider
+from benchy.kernel.provider_contract import (
     PROVIDER_NAMES,
     get_provider,
     provider_supported,
@@ -61,13 +61,13 @@ def test_modal_without_credentials_fails_loudly(monkeypatch):
     assert reason is not None
     assert "modal" in reason.lower()
     with pytest.raises(SandboxError):
-        from evalops.provider_contract import contract_recipe
+        from benchy.kernel.provider_contract import contract_recipe
 
         provider.create(contract_recipe(), "contract")
 
 
 def test_modal_with_fake_transport_passes_contract():
-    from evalops.exec.modal import ModalProvider
+    from benchy.kernel.exec.modal import ModalProvider
 
     provider = ModalProvider(transport_factory=_fake_transport)
     assert provider.startup_check() is None
@@ -78,7 +78,7 @@ def test_modal_with_fake_transport_passes_contract():
 
 
 def test_modal_security_profile_is_declared():
-    from evalops.exec.modal import ModalProvider
+    from benchy.kernel.exec.modal import ModalProvider
 
     profile = ModalProvider(transport_factory=_fake_transport).security_profile()
     assert profile["provider"] == "modal"
@@ -111,7 +111,7 @@ def test_nebius_is_honest_stub():
     assert reason is not None
     assert "nebius" in reason.lower()
     assert "not implemented" in reason.lower()
-    from evalops.provider_contract import contract_recipe
+    from benchy.kernel.provider_contract import contract_recipe
 
     with pytest.raises(SandboxError) as excinfo:
         provider.create(contract_recipe(), "contract")
@@ -125,7 +125,7 @@ def test_nebius_is_honest_stub():
 
 def test_leaky_provider_fails_the_contract():
     """The suite has teeth: a provider sharing sandboxes must fail."""
-    from evalops.exec.base import ExecutionProvider
+    from benchy.kernel.exec.base import ExecutionProvider
 
     class _LeakyProvider(ExecutionProvider):
         name = "leaky"

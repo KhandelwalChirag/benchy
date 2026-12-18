@@ -75,7 +75,7 @@ task and is not renamed or replaced by a fixture.
 cd /tmp/opencode/benchy-qa/terminal-bench/tasks
 
 # one task, three real gold repeats (Docker)
-/mnt/c/Users/hkhan/evalops/.venv/bin/python \
+/mnt/c/Users/hkhan/benchy/.venv/bin/python \
   /tmp/opencode/oss-005/health_one.py \
   /tmp/opencode/benchy-qa/terminal-bench/tasks/<task> <slug> 3
 ```

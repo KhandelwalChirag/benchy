@@ -59,7 +59,7 @@ class DockerGroup:
 
     def __init__(self, sandbox: Any, *, group_id: str, run_id: str, trial_id: str,
                  recipe_id: str, node_id: str, purpose: str):
-        from evalops.exec.local_docker import DockerProvider
+        from benchy.kernel.exec.local_docker import DockerProvider
 
         self.sandbox = sandbox
         self.group_id = group_id
@@ -301,7 +301,7 @@ class GroupManager:
         if desktop:
             return "0.0.0.0", "host.docker.internal"
         try:
-            from evalops.exec.local_docker import (
+            from benchy.kernel.exec.local_docker import (
                 DOCKER_NETWORK_NAME,
                 ensure_egress_network,
             )
@@ -331,7 +331,7 @@ class GroupManager:
 
     def _docker(self):
         if self._docker_provider is None:
-            from evalops.exec.local_docker import DockerProvider
+            from benchy.kernel.exec.local_docker import DockerProvider
 
             self._docker_provider = DockerProvider()
         return self._docker_provider
@@ -564,7 +564,7 @@ class GroupManager:
         git_image: dict[str, Any] = {}
         if self.driver == "docker":
             from benchy.execution.harness_image import HarnessImageError
-            from evalops.core.recipe import Recipe
+            from benchy.kernel.core.recipe import Recipe
 
             base_image = str(environment.get("base_image") or "python:3.12-slim")
             workdir = str(environment.get("workdir") or "/workspace")

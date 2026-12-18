@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from evalops.tasks.terminal_bench import load_terminal_bench
+from benchy.kernel.tasks.terminal_bench import load_terminal_bench
 
 
 def make_task_dir(root, *, with_verifier=True):
@@ -106,7 +106,7 @@ def test_loader_maps_separate_verifier_task(tmp_path):
 
 
 def test_declared_resources_are_carried_into_recipes(tmp_path):
-    from evalops.orchestrator.artifact_verify import agent_recipe_for, verifier_recipe_for
+    from benchy.kernel.orchestrator.artifact_verify import agent_recipe_for, verifier_recipe_for
 
     task_dir = make_task_dir(tmp_path)
     task, _ = load_terminal_bench(task_dir)

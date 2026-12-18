@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from evalops.contracts import (
+from benchy.kernel.contracts import (
     Action,
     ActionLedger,
     ActionStatus,
@@ -47,7 +47,7 @@ from evalops.contracts import (
     VerificationSpec,
     WorkspaceCheckpoint,
 )
-from evalops.core.hashing import hash_json
+from benchy.kernel.core.hashing import hash_json
 
 
 COMMIT = "9f2c" + ("a" * 36)

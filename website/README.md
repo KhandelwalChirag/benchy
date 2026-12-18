@@ -6,7 +6,7 @@ runtime JavaScript dependency, no external fonts, and no tracking.
 ## Preview
 
 ```bash
-cd /mnt/c/Users/hkhan/evalops
+cd /mnt/c/Users/hkhan/benchy
 python3 -m http.server 4173 --directory website
 # http://127.0.0.1:4173/
 ```

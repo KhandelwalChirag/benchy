@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from evalops.core.resources import Capacity, fits, host_capacity, task_requirements
+from benchy.kernel.core.resources import Capacity, fits, host_capacity, task_requirements
 
 
 def test_host_capacity_is_reported():

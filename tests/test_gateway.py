@@ -10,8 +10,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from evalops.gateway.base import read_costs
-from evalops.gateway.proxy import GatewayConfig, GatewayProxy
+from benchy.kernel.gateway.base import read_costs
+from benchy.kernel.gateway.proxy import GatewayConfig, GatewayProxy
 
 
 class _UpstreamHandler(BaseHTTPRequestHandler):

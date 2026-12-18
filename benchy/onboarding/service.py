@@ -469,7 +469,7 @@ class OnboardingService:
         benchmark_family: str,
     ) -> HarnessRecord:
         manifest = dict(manifest)
-        from evalops.contracts.harness import HarnessManifest
+        from benchy.kernel.contracts.harness import HarnessManifest
 
         try:
             canonical = HarnessManifest.from_dict(manifest)
@@ -592,7 +592,7 @@ class OnboardingService:
 
     @staticmethod
     def _content_hash(manifest: dict[str, Any]) -> str:
-        from evalops.contracts.harness import HarnessManifest
+        from benchy.kernel.contracts.harness import HarnessManifest
         from benchy.hashing import sha256_json
 
         try:
@@ -613,7 +613,7 @@ class OnboardingService:
             )
         if not record.gate_report:
             raise Conflict("harness has no gate report")
-        from evalops.contracts.harness import HarnessGateReport, HarnessManifest
+        from benchy.kernel.contracts.harness import HarnessGateReport, HarnessManifest
 
         try:
             manifest = HarnessManifest.from_dict(record.manifest)
@@ -638,7 +638,7 @@ class OnboardingService:
         source = self.store.get_source(record.source_id)
         manifest = dict(record.manifest)
         if manifest_override:
-            from evalops.contracts.harness import HarnessManifest
+            from benchy.kernel.contracts.harness import HarnessManifest
 
             try:
                 canonical = HarnessManifest.from_dict(manifest_override)

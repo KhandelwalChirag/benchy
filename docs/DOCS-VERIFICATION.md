@@ -17,7 +17,7 @@ then corrected.
 | Command | Result | Evidence |
 |---|---|---|
 | `BENCHY_INSTALL_DRY_RUN=1 bash install.sh` | Exit `0`; detected `Platform: wsl`; selected this checkout; printed `Would run: uv tool install …`, `benchy doctor`, `benchy dashboard`, `benchy up --open`; wrote nothing. | `verify-install-real.log` (dry-run section) |
-| Real `bash install.sh` with `HOME`, `UV_TOOL_DIR`, `UV_CACHE_DIR`, `BENCHY_INSTALL_DIR` under `/tmp` | Exit `0`; installed `evalops==2.0.0` and executables `benchy`, `evalops`; printed the doctor/up hand-off. | `verify-install-real.log` |
+| Real `bash install.sh` with `HOME`, `UV_TOOL_DIR`, `UV_CACHE_DIR`, `BENCHY_INSTALL_DIR` under `/tmp` | Exit `0`; installed the package and the `benchy` executable; printed the doctor/up hand-off. | `verify-install-real.log` |
 | Installed entry point `…/.local/bin/benchy --version` | `benchy 2.0.0` | command output |
 | `benchy doctor --home <tmp> --json` | Exit `1`: all checks passed except `dashboard_port`, which correctly reported 127.0.0.1:8787 in use by another process. Re-run with `BENCHY_PORT=8800` → exit `0`, `"ok": true`. | `verify-core.log`, `verify-doctor-8800.log` |
 | `benchy dashboard --home <tmp> --json` | Exit `0`; `{"url":"http://127.0.0.1:8787/","source":"bind","public_url":false}`. | `verify-core.log` |

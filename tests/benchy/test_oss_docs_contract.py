@@ -34,10 +34,10 @@ NEWCOMER_DOCS = [
     DOCS / "CONSOLE.md",
     DOCS / "LIMITATIONS.md",
     DOCS / "EXAMPLE-REPORT.md",
-    DOCS / "LAUNCH-POST.md",
     DOCS / "DOCS-VERIFICATION.md",
-    DOCS / "benchy" / "README.md",
-    DOCS / "benchy" / "12-web-ux.md",
+    DOCS / "PRODUCT_VISION.md",
+    DOCS / "PROGRESS.md",
+    DOCS / "ARCHITECTURE.md",
 ]
 
 
@@ -155,26 +155,11 @@ def test_limitations_cover_what_this_is_not() -> None:
         "WSL2",
         "multi-container",
         "docker-compose",
-        "real agent PASS",
-        "No real agent PASS",
+        "real-agent PASS",
+        "onboarding an unseen repository is still 0/10",
+        "PROGRESS.md",
     ):
         assert term.lower() in text.lower(), term
-    assert "LIMITS.md" in text  # the older kernel limit list is linked, not hidden
-
-
-def test_launch_post_links_evidence_and_limits() -> None:
-    text = (DOCS / "LAUNCH-POST.md").read_text(encoding="utf-8")
-    for term in (
-        "EXAMPLE-REPORT.md",
-        "LIMITATIONS.md",
-        "HARNESS-MATRIX.md",
-        "BENCHMARK-TRIAGE.md",
-        "DOCS-VERIFICATION.md",
-        "No real agent PASS yet",
-        "cargo-flight-dispatch",
-        "14 artifacts verified",
-    ):
-        assert term in text, term
 
 
 def test_example_report_matches_the_committed_bundle() -> None:

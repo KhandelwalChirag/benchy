@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from evalops.cli import _load_tb_subset, build_parser
+from benchy.kernel.cli import _load_tb_subset, build_parser
 
 
 def make_task_dir(root, task_id: str):
@@ -86,7 +86,7 @@ def test_parser_accepts_repeated_task_dirs_and_limit():
 
 def test_exit_code_reflects_the_whole_subset():
     """A perfect two-task subset run must exit 0, not 1 (the old single-task check)."""
-    from evalops.cli import _subset_exit_code
+    from benchy.kernel.cli import _subset_exit_code
 
     assert _subset_exit_code(bundle_ok=True, passed=2, expected=2) == 0
     assert _subset_exit_code(bundle_ok=True, passed=1, expected=2) == 1

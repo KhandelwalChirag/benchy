@@ -90,7 +90,7 @@ def test_model_secret_reference_is_not_a_secret_value(context, frozen_harness, b
 
 
 def test_docker_provider_source_applies_security_profile():
-    source = Path("evalops/exec/local_docker.py").read_text()
+    source = Path("benchy/kernel/exec/local_docker.py").read_text()
     assert "--cap-drop" in source
     assert "--security-opt" in source and "no-new-privileges" in source
     assert "--pids-limit" in source

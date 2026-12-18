@@ -33,7 +33,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-_TREES = ("benchy", "evalops", "scripts/release")
+_TREES = ("benchy", "scripts/release")
 _FILES = ("pyproject.toml", "uv.lock", "setup.py", "README.md", "LICENSE", "CHANGELOG.md")
 _COPY_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc")
 
@@ -87,7 +87,7 @@ def test_release_script_ships_a_wheel_stamped_with_the_build_commit(tmp_path):
         (checkout / "pyproject.toml").read_text(encoding="utf-8")
     )["project"]["version"]
     dist = checkout / "dist"
-    wheel = dist / f"evalops-{version}-py3-none-any.whl"
+    wheel = dist / f"benchy-{version}-py3-none-any.whl"
     assert wheel.exists(), sorted(path.name for path in dist.iterdir())
 
     with zipfile.ZipFile(wheel) as archive:
@@ -99,7 +99,7 @@ def test_release_script_ships_a_wheel_stamped_with_the_build_commit(tmp_path):
 
     # The sdist is source, not an install: it carries no build record that would
     # be stale the moment it is unpacked.
-    with tarfile.open(dist / f"evalops-{version}.tar.gz") as archive:
+    with tarfile.open(dist / f"benchy-{version}.tar.gz") as archive:
         members = archive.getnames()
     assert not any(name.endswith("_build_stamp.json") for name in members)
     assert any(name.endswith("/setup.py") for name in members)

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from benchy.hashing import hash_tree
-from evalops.core.hashing import DEFAULT_EXCLUDES, sha256_file
+from benchy.kernel.core.hashing import DEFAULT_EXCLUDES, sha256_file
 
 # The harness tree is addressable with one path on both drivers: Docker has it
 # at ``/opt/benchy-harness`` and ``LocalGroup.map_path`` maps that exact string

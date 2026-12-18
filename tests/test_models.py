@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from evalops.models import (
+from benchy.kernel.models import (
     PROVIDERS,
     agent_ready,
     classify,

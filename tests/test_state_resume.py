@@ -14,13 +14,13 @@ from __future__ import annotations
 
 import pytest
 
-from evalops.adapters.fake import FakeAdapter
-from evalops.core.evidence import verify_bundle
-from evalops.core.models import RunConfig
-from evalops.exec.fake import FakeProvider
-from evalops.orchestrator.run import RunOrchestrator
-from evalops.state import RunStateStore, StateStoreError
-from evalops.tasks.demo import build_demo
+from benchy.kernel.adapters.fake import FakeAdapter
+from benchy.kernel.core.evidence import verify_bundle
+from benchy.kernel.core.models import RunConfig
+from benchy.kernel.exec.fake import FakeProvider
+from benchy.kernel.orchestrator.run import RunOrchestrator
+from benchy.kernel.state import RunStateStore, StateStoreError
+from benchy.kernel.tasks.demo import build_demo
 
 HEALTHY = ["write-hello", "fix-greeting"]
 

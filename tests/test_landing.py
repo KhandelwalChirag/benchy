@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-LANDING = Path(__file__).parent.parent / "evalops" / "web" / "index.html"
+LANDING = Path(__file__).parent.parent / "benchy" / "kernel" / "web" / "index.html"
 
 
 @pytest.fixture(scope="module")

@@ -61,7 +61,7 @@ wheels = [
 ]
 
 [[package]]
-name = "evalops"
+name = "benchy"
 version = "2.1.0"
 source = { editable = "." }
 dependencies = [

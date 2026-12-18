@@ -9,14 +9,14 @@ from __future__ import annotations
 
 import pytest
 
-from evalops.adapters.fake import FakeAdapter
-from evalops.core.models import FailureClass, RunConfig, Task, Verdict
-from evalops.core.recipe import Recipe
-from evalops.core.secretstore import SecretStore
-from evalops.exec.fake import FakeProvider
-from evalops.health.gates import run_task_health
-from evalops.orchestrator.artifact_verify import run_artifact_verifier, verifier_recipe_for
-from evalops.orchestrator.run import RunOrchestrator
+from benchy.kernel.adapters.fake import FakeAdapter
+from benchy.kernel.core.models import FailureClass, RunConfig, Task, Verdict
+from benchy.kernel.core.recipe import Recipe
+from benchy.kernel.core.secretstore import SecretStore
+from benchy.kernel.exec.fake import FakeProvider
+from benchy.kernel.health.gates import run_task_health
+from benchy.kernel.orchestrator.artifact_verify import run_artifact_verifier, verifier_recipe_for
+from benchy.kernel.orchestrator.run import RunOrchestrator
 
 VERIFY_TEST = "def test_out():\n    assert open('out.txt').read().strip() == 'hello'\n"
 

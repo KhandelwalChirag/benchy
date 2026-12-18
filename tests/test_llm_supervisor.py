@@ -8,9 +8,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from evalops.supervisor.actions import ActionType
-from evalops.supervisor.digest import build_digest
-from evalops.supervisor.llm import PROPOSAL_TYPES, LlmSupervisor, LlmSupervisorConfig
+from benchy.kernel.supervisor.actions import ActionType
+from benchy.kernel.supervisor.digest import build_digest
+from benchy.kernel.supervisor.llm import PROPOSAL_TYPES, LlmSupervisor, LlmSupervisorConfig
 
 
 class _Upstream(BaseHTTPRequestHandler):

@@ -4,7 +4,7 @@ Tier A (deterministic) failure classification is enforced by the executor. Tier 
 heuristics run when a run finishes and are recorded as health signals. Tier C is
 wired after Tier B at finalize and is currently a **deterministic** proposal
 generator (no LLM call): it can only *propose*; it has no executor and cannot
-touch a score. The v1 ``evalops.supervisor.llm.LlmSupervisor`` is not wired in
+touch a score. The v1 ``benchy.kernel.supervisor.llm.LlmSupervisor`` is not wired in
 this branch, so the UI/docs must not claim LLM monitoring here. The run
 continues under deterministic policy in all cases.
 """

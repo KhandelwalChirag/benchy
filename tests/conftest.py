@@ -43,7 +43,7 @@ def product_default_port_is_sacred():
         guard.uninstall()
         changed = guard.verify_untouched()
         if changed:
-            # Loud on stderr (the gate redirects it into ops/reports/ci/*.log)
+            # Loud on stderr (the gate redirects it into its CI log)
             # and in the warnings summary, without charging this PR for it.
             print(f"\nisolation guard: {changed}", file=sys.stderr, flush=True)
             warnings.warn(changed, stacklevel=1)

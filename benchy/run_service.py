@@ -461,7 +461,7 @@ class RunService:
             f"{build_info.describe(other.get('build'))} (pid {other.get('pid')}), "
             f"this process is {build_info.describe(mine)}. Runs it executed would "
             "be a mixed-code measurement, so nothing was enqueued. Stop that "
-            "worker (ops/bin/benchy-service stop) or run from its checkout."
+            "worker or run from its checkout."
         )
 
     def start(self, run_id: str, *, reason: str = "user requested start") -> Run:

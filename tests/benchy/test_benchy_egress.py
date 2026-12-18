@@ -185,8 +185,8 @@ def test_verifier_has_no_gateway_and_no_allowlist():
 
 
 def test_verifier_docker_flags_are_network_less():
-    from evalops.core.recipe import Recipe
-    from evalops.exec.local_docker import docker_run_flags
+    from benchy.kernel.core.recipe import Recipe
+    from benchy.kernel.exec.local_docker import docker_run_flags
 
     recipe = Recipe(recipe_id="v", base_image="python:3.12-slim", network=True)
     policy = build_policy("verifier-1")
@@ -201,7 +201,7 @@ def test_verifier_docker_flags_are_network_less():
 
 
 def test_docker_source_applies_egress_policy():
-    source = Path("evalops/exec/local_docker.py").read_text()
+    source = Path("benchy/kernel/exec/local_docker.py").read_text()
     assert DOCKER_NETWORK_NAME in source or "benchy-egress" in source
     assert "--network" in source
     assert "--dns" in source
@@ -274,8 +274,8 @@ def test_hardening_defaults_preserve_v1(tmp_path):
 
 
 def test_v1_docker_path_without_policy_is_unchanged():
-    from evalops.core.recipe import Recipe
-    from evalops.exec.local_docker import docker_run_flags
+    from benchy.kernel.core.recipe import Recipe
+    from benchy.kernel.exec.local_docker import docker_run_flags
 
     recipe = Recipe(recipe_id="t", base_image="python:3.12-slim", network=False)
     flags = docker_run_flags(recipe, "agent", sandbox_id="x", network_policy=None)

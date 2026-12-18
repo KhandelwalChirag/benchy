@@ -4,8 +4,7 @@ Benchy is local-first evaluation infrastructure for coding agents. It runs
 untrusted repositories, benchmarks, and harnesses; the security posture is part
 of the measurement contract, not an afterthought.
 
-This policy covers the `evalops`/`benchy` repository and the packages it
-publishes (`evalops`, `benchy`).
+This policy covers the `benchy` repository and the packages it publishes.
 
 ## Supported versions
 
@@ -57,7 +56,7 @@ repository's Security tab and in `CHANGELOG.md`.
 - the control plane (`benchy/api.py`, auth, rate limiting, CSRF, settings);
 - secret references and local key storage (`benchy/secrets.py`, setup files);
 - sandbox provisioning, verifier isolation, egress policy
-  (`benchy/network_policy.py`, `evalops/exec/local_docker.py`);
+  (`benchy/network_policy.py`, `benchy/kernel/exec/local_docker.py`);
 - the gateway's credential handling and transcript/cost accounting;
 - evidence bundles, signing, and offline verification;
 - the dependency and release pipeline;

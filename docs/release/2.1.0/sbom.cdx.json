@@ -1363,7 +1363,7 @@
   ],
   "metadata": {
     "component": {
-      "bom-ref": "pkg:pypi/evalops@2.1.0",
+      "bom-ref": "pkg:pypi/benchy@2.1.0",
       "licenses": [
         {
           "license": {
@@ -1371,8 +1371,8 @@
           }
         }
       ],
-      "name": "evalops",
-      "purl": "pkg:pypi/evalops@2.1.0",
+      "name": "benchy",
+      "purl": "pkg:pypi/benchy@2.1.0",
       "type": "application",
       "version": "2.1.0"
     },
@@ -1386,7 +1386,7 @@
       ]
     }
   },
-  "serialNumber": "urn:uuid:2b74a96b-8fc8-5a42-baee-9dba69ea49aa",
+  "serialNumber": "urn:uuid:e60b0696-4813-5843-b4dc-961bbc03f47c",
   "specVersion": "1.5",
   "version": 1
 }

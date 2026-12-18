@@ -38,7 +38,7 @@ INSTALL_SCRIPT = ROOT / "install.sh"
 PYPROJECT = ROOT / "pyproject.toml"
 # Trees whose files bash/sh interpret directly. A CRLF checkout breaks every
 # one of them, so report it as a checkout defect instead of a syntax error.
-INTERPRETER_ROOTS = (ROOT / "scripts", ROOT / "ops" / "bin")
+INTERPRETER_ROOTS = (ROOT / "scripts",)
 
 
 def detect_platform() -> str:

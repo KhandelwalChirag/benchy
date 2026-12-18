@@ -6,15 +6,15 @@ import threading
 
 import pytest
 
-from evalops.adapters.fake import FakeAdapter
-from evalops.core.evidence import verify_bundle
-from evalops.core.models import FailureClass, RunConfig, TrialResult, TrialState, Verdict
-from evalops.exec.fake import FakeProvider
-from evalops.orchestrator.run import RunOrchestrator
-from evalops.supervisor.actions import Action, ActionType, PROPOSAL_ONLY, validate
-from evalops.supervisor.digest import build_digest
-from evalops.supervisor.sentinel import Sentinel, SentinelConfig
-from evalops.tasks.demo import build_demo
+from benchy.kernel.adapters.fake import FakeAdapter
+from benchy.kernel.core.evidence import verify_bundle
+from benchy.kernel.core.models import FailureClass, RunConfig, TrialResult, TrialState, Verdict
+from benchy.kernel.exec.fake import FakeProvider
+from benchy.kernel.orchestrator.run import RunOrchestrator
+from benchy.kernel.supervisor.actions import Action, ActionType, PROPOSAL_ONLY, validate
+from benchy.kernel.supervisor.digest import build_digest
+from benchy.kernel.supervisor.sentinel import Sentinel, SentinelConfig
+from benchy.kernel.tasks.demo import build_demo
 
 
 def _run(tmp_path, demo, adapter, *, run_id="t1", tasks=None, trials=1, retries=2, budget=5.0, secrets=None, workers=1):
@@ -132,7 +132,7 @@ def test_budget_kill_excludes_remaining_trials(tmp_path):
 
 
 def test_missing_gold_prevents_trial(tmp_path):
-    from evalops.core.secretstore import SecretStore
+    from benchy.kernel.core.secretstore import SecretStore
 
     demo = build_demo(tmp_path / "demo")
     adapter = FakeAdapter(scripts=demo.scripts)
@@ -212,9 +212,9 @@ def test_action_validation_requires_reason():
 
 def test_gateway_transcript_is_a_bundle_artifact(tmp_path):
     """Cost without receipts is not auditable: the transcript must be an artifact."""
-    from evalops.core.evidence import ArtifactStore, RunManifest
-    from evalops.gateway.base import GatewayRecorder
-    from evalops.orchestrator.trial import record_gateway_log
+    from benchy.kernel.core.evidence import ArtifactStore, RunManifest
+    from benchy.kernel.gateway.base import GatewayRecorder
+    from benchy.kernel.orchestrator.trial import record_gateway_log
 
     store = ArtifactStore(tmp_path / "store")
     manifest = RunManifest("run-1", {})
@@ -234,8 +234,8 @@ def test_gateway_transcript_is_a_bundle_artifact(tmp_path):
 
 
 def test_missing_gateway_log_is_free_and_quiet(tmp_path):
-    from evalops.core.evidence import ArtifactStore, RunManifest
-    from evalops.orchestrator.trial import record_gateway_log
+    from benchy.kernel.core.evidence import ArtifactStore, RunManifest
+    from benchy.kernel.orchestrator.trial import record_gateway_log
 
     evidence: dict[str, str] = {}
     cost = record_gateway_log(ArtifactStore(tmp_path), RunManifest("r", {}), evidence, None, "t1")
@@ -448,8 +448,8 @@ def _audit() -> dict:
 
 
 def test_summary_and_report_render_unknown_price_as_unknown_not_zero():
-    from evalops.core.models import RunConfig
-    from evalops.report.report import build_summary, render_report_html, render_report_markdown
+    from benchy.kernel.core.models import RunConfig
+    from benchy.kernel.report.report import build_summary, render_report_html, render_report_markdown
 
     results = [_cost_result()]
     summary = build_summary(results, unknown_price_calls=3)
@@ -493,8 +493,8 @@ def test_write_report_reads_unknown_price_truth_from_bundled_transcript(tmp_path
     import json
     from pathlib import Path
 
-    from evalops.gateway.pricing import estimate_cost
-    from evalops.report.report import build_summary, write_report
+    from benchy.kernel.gateway.pricing import estimate_cost
+    from benchy.kernel.report.report import build_summary, write_report
 
     # A fake model absent from the price table: zero cost, unknown price.
     calls = []
@@ -549,9 +549,9 @@ def test_write_report_reads_unknown_price_truth_from_bundled_transcript(tmp_path
 
 
 def test_gateway_receipt_records_unknown_price_truth(tmp_path):
-    from evalops.core.evidence import ArtifactStore, RunManifest
-    from evalops.gateway.base import GatewayRecorder
-    from evalops.orchestrator.trial import record_gateway_log
+    from benchy.kernel.core.evidence import ArtifactStore, RunManifest
+    from benchy.kernel.gateway.base import GatewayRecorder
+    from benchy.kernel.orchestrator.trial import record_gateway_log
 
     store = ArtifactStore(tmp_path / "store")
     manifest = RunManifest("run-1", {})
@@ -575,10 +575,10 @@ def test_gateway_receipt_records_unknown_price_truth(tmp_path):
 
 
 def test_summary_audit_and_cli_use_trial_price_truth(tmp_path, capsys):
-    from evalops.cli import _trial_progress
-    from evalops.core.events import EventLog
-    from evalops.report.audit import build_automation_audit, render_automation_audit
-    from evalops.report.report import build_summary
+    from benchy.kernel.cli import _trial_progress
+    from benchy.kernel.core.events import EventLog
+    from benchy.kernel.report.audit import build_automation_audit, render_automation_audit
+    from benchy.kernel.report.report import build_summary
 
     result = _cost_result()
     result.evidence.update(

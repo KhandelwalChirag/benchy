@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from evalops.core.models import FailureClass, RunConfig, TrialResult, TrialState, Verdict
-from evalops.report.report import (
+from benchy.kernel.core.models import FailureClass, RunConfig, TrialResult, TrialState, Verdict
+from benchy.kernel.report.report import (
     build_summary,
     render_report_html,
     render_report_markdown,
@@ -168,7 +168,7 @@ def test_written_report_records_the_capability_config_and_key(tmp_path):
 
 def test_two_evalops_runs_compare_by_their_recorded_capabilities(tmp_path):
     """Same config pairs; a different step ceiling still refuses the delta."""
-    from evalops.report.compare import compare_runs
+    from benchy.kernel.report.compare import compare_runs
 
     a = _write_capability_run(tmp_path / "a", "a", max_steps=20)
     b = _write_capability_run(tmp_path / "b", "b", max_steps=20)
@@ -188,7 +188,7 @@ def test_partially_recorded_runs_pair_but_name_the_fields_they_assume(tmp_path):
     legacy runs. The unrecorded fields are named in the warning rather than
     silently treated as equal.
     """
-    from evalops.report.compare import compare_runs, render_markdown, to_dict
+    from benchy.kernel.report.compare import compare_runs, render_markdown, to_dict
 
     a = _write_capability_run(tmp_path / "a", "a", max_steps=20)
     b = _write_capability_run(tmp_path / "b", "b", max_steps=20)

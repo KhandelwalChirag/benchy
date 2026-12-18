@@ -12,8 +12,8 @@ from benchy.hashing import canonical_json, sha256_json
 from benchy.ids import deterministic_id, new_id, valid_id
 from benchy.states import RunStatus, TrialState, ensure_run, ensure_trial
 from benchy.errors import IllegalTransition
-from evalops.contracts.base import ContractError, hash_json
-from evalops.contracts.harness import Capabilities, HarnessManifest
+from benchy.kernel.contracts.base import ContractError, hash_json
+from benchy.kernel.contracts.harness import Capabilities, HarnessManifest
 
 
 def model(ref: str = "fixture-model") -> ModelRef:

@@ -14,7 +14,7 @@ from benchy.domain import Arm, HarnessRecord, ModelEndpoint, ModelInfo, ModelRef
 from benchy.hashing import sha256_json
 from benchy.report import build_summary, render_markdown, reproduce_command
 from benchy.states import RunStatus
-from evalops.report.compare import compare_runs
+from benchy.kernel.report.compare import compare_runs
 
 
 def _run(*, trials: int = 3, models: tuple[str, ...] = ("model-a", "model-b")) -> Run:

@@ -3,7 +3,7 @@
 A ceiling below the harness's own workflow is a setup defect, never a model
 failure: mini-swe-agent's prompt prescribes a six-step workflow, so a 4-step
 ceiling leaves the agent exploring and produces a 0-byte patch
-(`ops/NORTH_STAR.md`, PASS 6 --> 7). Every floor names its source; an unknown
+(`docs/PROGRESS.md`). Every floor names its source; an unknown
 harness records ``floor_source="unknown"`` and is never classified.
 """
 
@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 from typing import Any, Mapping
 
-from evalops.contracts.harness import CapabilityBudget
+from benchy.kernel.contracts.harness import CapabilityBudget
 
 BudgetFloor = CapabilityBudget
 UNKNOWN = "unknown"
@@ -25,7 +25,7 @@ _FAMILY_WORKFLOW: dict[str, tuple[int, int, str]] = {
         6,
         900,
         "mini-swe-agent prompt: six-step workflow "
-        "(ops/NORTH_STAR.md); ladder profile timeout_s=900",
+        "(docs/PROGRESS.md); ladder profile timeout_s=900",
     ),
 }
 

@@ -1,6 +1,6 @@
 """E2c — the three-bucket classifier is data, repairs are bounded, verdicts honest.
 
-Configuration: ``ops/specs/E2-additive-authority.md`` v1.2 §2 (classifier as
+Configuration: the onboarding classifier contract (classifier as
 data), §2.3 (verdict mapping) and §3 (budget, audit trail, stop point).
 
 The classifier is a table lookup. No test here may let a model choose a bucket:

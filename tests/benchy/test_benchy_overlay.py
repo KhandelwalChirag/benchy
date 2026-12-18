@@ -1,6 +1,6 @@
 """Overlay write authority (E2a).
 
-Contract: ``ops/specs/E2-additive-authority.md`` §1.1-§1.3 — three zones under
+Contract: the onboarding overlay tests — three zones under
 ``<probe_root>/overlay``, every refusal carries the frozen machine-readable code,
 and the runtime-derived digest is part of the manifest identity.
 """

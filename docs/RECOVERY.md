@@ -355,7 +355,7 @@ What a checkpoint is today:
 - each is an `fsdiff/1` artifact with a tree hash, env digest, manifest hash,
   and gateway transcript offset.
 
-**Mid-trial resume is not implemented** (`docs/LIMITS.md`). A preempted or
+**Mid-trial resume is not implemented** (`docs/LIMITATIONS.md`). A preempted or
 crashed trial always **restarts from a clean environment** on its next attempt.
 A captured `MID_TRIAL` checkpoint is evidence of progress and a restorable
 snapshot for offline inspection, not a way to continue the agent's conversation.

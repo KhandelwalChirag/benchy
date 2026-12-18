@@ -1,7 +1,7 @@
 # Trust guarantees — and the tests that enforce them
 
 A benchmark number is only as good as its weakest link. These are the claims
-evalops makes, how each is enforced in code, and the test that would fail if
+Benchy makes, how each is enforced in code, and the test that would fail if
 the enforcement broke. Run `uv run pytest -q` to check all of them.
 
 | # | Claim | Enforcement | Test |

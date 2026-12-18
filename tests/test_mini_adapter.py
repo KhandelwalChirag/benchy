@@ -7,9 +7,9 @@ import, unbounded harness retries).
 
 from __future__ import annotations
 
-from evalops.adapters.mini_swe_agent import MiniSweAgentAdapter
-from evalops.core.models import Task
-from evalops.exec.base import ExecResult
+from benchy.kernel.adapters.mini_swe_agent import MiniSweAgentAdapter
+from benchy.kernel.core.models import Task
+from benchy.kernel.exec.base import ExecResult
 
 
 class _RecordingSandbox:
@@ -100,7 +100,7 @@ def test_step_limit_is_configurable_and_recorded():
 
 
 def test_harness_config_is_reported_for_mini():
-    from evalops.cli import _harness_config
+    from benchy.kernel.cli import _harness_config
 
     assert _harness_config(MiniSweAgentAdapter(max_steps=7)) == {"max_steps": 7}
     assert _harness_config(object()) == {}

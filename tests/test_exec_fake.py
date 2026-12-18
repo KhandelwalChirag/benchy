@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from evalops.core.recipe import Recipe
-from evalops.exec.base import SandboxError
-from evalops.exec.fake import FakeProvider
+from benchy.kernel.core.recipe import Recipe
+from benchy.kernel.exec.base import SandboxError
+from benchy.kernel.exec.fake import FakeProvider
 
 TEST = "def test_ok():\n    assert open('solution.txt').read().strip() == 'hello'\n"
 

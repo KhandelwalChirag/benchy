@@ -7,13 +7,13 @@ from __future__ import annotations
 
 import pytest
 
-from evalops.core.hashing import canonical_json
-from evalops.core.models import FailureClass, Verdict
-from evalops.core.recipe import Recipe
-from evalops.core.secretstore import SecretStore
-from evalops.exec.fake import FakeProvider
-from evalops.health.gates import run_task_health
-from evalops.orchestrator.verify import detect_tampering, run_verifier
+from benchy.kernel.core.hashing import canonical_json
+from benchy.kernel.core.models import FailureClass, Verdict
+from benchy.kernel.core.recipe import Recipe
+from benchy.kernel.core.secretstore import SecretStore
+from benchy.kernel.exec.fake import FakeProvider
+from benchy.kernel.health.gates import run_task_health
+from benchy.kernel.orchestrator.verify import detect_tampering, run_verifier
 
 TEST_FILE = "test_solution.py"
 TEST_CONTENT = "def test_ok():\n    assert open('solution.txt').read().strip() == 'hello'\n"
@@ -104,7 +104,7 @@ def _health_setup(tmp_path, gold_patch: str):
 
 
 def _task():
-    from evalops.core.models import Task
+    from benchy.kernel.core.models import Task
 
     return Task(
         task_id="t",

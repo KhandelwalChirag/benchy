@@ -40,11 +40,10 @@ benchmark-version ids are derived from the suite **path** and version, so a
 worktree path pins the row to a directory that later disappears.
 
 ```bash
-cd /mnt/c/Users/hkhan/evalops-ns-run
-git fetch -q origin && git merge --ff-only origin/master
-cd /mnt/c/Users/hkhan/evalops
+cd /mnt/c/Users/hkhan/benchy
+git pull --ff-only
 .venv/bin/benchy benchmarks register --name task-lite \
-  --source /mnt/c/Users/hkhan/evalops-ns-run/benchy/fixtures/task-lite \
+  --source /mnt/c/Users/hkhan/benchy/benchy/fixtures/task-lite \
   --version 1.0.0 --license internal --json
 
 .venv/bin/benchy benchmarks health \

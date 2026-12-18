@@ -1,6 +1,6 @@
 """Overlay consumption at harness-image build time (E2a2, spec §1.5).
 
-Contract: ``ops/specs/E2-additive-authority.md`` §1.5 — ``overlay/Dockerfile``
+Contract: the onboarding overlay image tests — ``overlay/Dockerfile``
 takes the install slot of the derived harness image (never the whole recipe),
 ``overlay/context/**`` is staged at ``context/overlay/**``, ``overlay/runtime/**``
 is contributed read-only at ``/opt/benchy-overlay``, and ``overlay_digest`` is

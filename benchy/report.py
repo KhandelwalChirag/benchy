@@ -165,7 +165,7 @@ def _capability_snapshot(store: Store, run: Run) -> dict[str, Any]:
     if not isinstance(raw, dict) or "temperature" not in raw or "tool_allowlist" not in raw:
         return {**unknown, "manifest_content_hash": harness.content_hash}
     try:
-        from evalops.contracts.harness import Capabilities
+        from benchy.kernel.contracts.harness import Capabilities
 
         capabilities = Capabilities.from_dict(raw).to_dict()
     except Exception:  # noqa: BLE001 - a malformed capability block is unknown
@@ -1594,7 +1594,7 @@ class EvidenceService:
         import tarfile
         import tempfile
 
-        from evalops.core.hashing import hash_tree
+        from benchy.kernel.core.hashing import hash_tree
 
         sha = str(artifact.get("sha256") or "")
         path = bundle / "artifacts" / sha

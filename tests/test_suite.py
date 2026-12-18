@@ -7,14 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from evalops.adapters.fake import FakeAdapter
-from evalops.core.env import parse_dotenv, resolve_secret
-from evalops.core.hashing import canonical_json
-from evalops.core.models import RunConfig
-from evalops.core.secretstore import SecretStore
-from evalops.exec.fake import FakeProvider
-from evalops.orchestrator.run import RunOrchestrator
-from evalops.suite import LOCAL, TERMINAL_BENCH, SuiteError, load_suite
+from benchy.kernel.adapters.fake import FakeAdapter
+from benchy.kernel.core.env import parse_dotenv, resolve_secret
+from benchy.kernel.core.hashing import canonical_json
+from benchy.kernel.core.models import RunConfig
+from benchy.kernel.core.secretstore import SecretStore
+from benchy.kernel.exec.fake import FakeProvider
+from benchy.kernel.orchestrator.run import RunOrchestrator
+from benchy.kernel.suite import LOCAL, TERMINAL_BENCH, SuiteError, load_suite
 
 TEST = "def test_solution():\n    assert open('solution.txt').read().strip() == 'hello'\n"
 
@@ -178,7 +178,7 @@ def test_secret_resolution_reports_absence():
 
 def test_suite_runs_end_to_end_offline(tmp_path):
     """A suite is one command: load tasks, install gold, run, bundle, report."""
-    from evalops.cli import _load_suite_tasks
+    from benchy.kernel.cli import _load_suite_tasks
 
     for task_id in ("alpha", "beta"):
         write_task(tmp_path, task_id)
@@ -228,7 +228,7 @@ def test_suite_runs_end_to_end_offline(tmp_path):
 
 
 def test_suite_rejects_a_local_task_without_gold(tmp_path):
-    from evalops.cli import _load_suite_tasks
+    from benchy.kernel.cli import _load_suite_tasks
 
     write_task(tmp_path, "alpha")
     suite_path = write_suite(tmp_path, [{"path": str(tmp_path / "alpha.json")}])

@@ -7,8 +7,8 @@ with evidence you can verify offline — without building the environment by han
 Local-first by default: one API, one worker, and a web console on your machine,
 SQLite and filesystem storage, no account, no hosted service, no telemetry. The
 measurement kernel inside the suite — task/recipe/trial, verifier isolation,
-gateway, taxonomy, content-addressed evidence — is the `evalops` package that
-ships with it; it is one component, not a separate product to adopt.
+gateway, taxonomy, content-addressed evidence — is the `benchy.kernel` package
+that ships with it; it is one component, not a separate product to adopt.
 
 ![Benchy run console](docs/benchy/images/run-console.png)
 
@@ -93,17 +93,18 @@ in [`docs/QUICKSTART.md`](docs/QUICKSTART.md).
 | [`docs/RECOVERY.md`](docs/RECOVERY.md) | What happens after a crash, lease expiry, or preemption? |
 | [`SECURITY.md`](SECURITY.md) | How do I report a vulnerability or harden a deployment? |
 | [`docs/LAUNCH-TEST-GATE.md`](docs/LAUNCH-TEST-GATE.md) | What is the release gate, and how do I run it? |
-| [`docs/benchy/README.md`](docs/benchy/README.md) | Product brief, PRD, contracts, decisions, acceptance map. |
+| [`docs/PRODUCT_VISION.md`](docs/PRODUCT_VISION.md) | What Benchy is, who it is for, principles, scope, and success metrics. |
+| [`docs/PROGRESS.md`](docs/PROGRESS.md) | What is built, what is measured, and what remains. |
 | [`docs/DOCS-VERIFICATION.md`](docs/DOCS-VERIFICATION.md) | Which documented commands were actually run, and with what result? |
 | [`CHANGELOG.md`](CHANGELOG.md) | What changed, release by release? |
 
-The command surface is `benchy --help` and `benchy <command> --help`; the API is
-documented in [`docs/benchy/11-api-spec.md`](docs/benchy/11-api-spec.md) and the
-guided-setup contract in [`docs/benchy/setup-api.md`](docs/benchy/setup-api.md).
+The command surface is `benchy --help` and `benchy <command> --help`; the REST
+contract is exported at `benchy/openapi.json` and the guided-setup contract is in
+[`docs/benchy/setup-api.md`](docs/benchy/setup-api.md).
 
 ## Product and kernel
 
-Benchy is the product. **evalops**, in `evalops/`, is the measurement kernel
+Benchy is the product. The measurement kernel lives in **`benchy/kernel/`**
 underneath it: task/recipe/trial, verifier isolation, the model gateway, the
 failure taxonomy, and evidence hashes. The product adds onboarding, planning, a
 durable queue, Guardian recovery, the API and web console, reports, and portable
@@ -114,13 +115,12 @@ bundles. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) shows the split.
 | Path | What it is |
 |---|---|
 | `benchy/` | The product: API, durable queue, planner, Guardian, verifier, gateway, CLI, and the web console. |
-| `evalops/` | The measurement kernel: tasks, recipes, trials, verifier isolation, and evidence hashes. |
+| `benchy/kernel/` | The measurement kernel: tasks, recipes, trials, verifier isolation, and evidence hashes. |
 | `docs/` | Product and operator documentation — the table above is the map; [`docs/QUICKSTART.md`](docs/QUICKSTART.md) is the walkthrough. |
 | `examples/` | Example benchmark suites and task fixtures for `benchy run` and the suite loaders. |
 | `scripts/` | Developer, launch, and release utilities, including the offline security audit. |
 | `tests/` | The `benchy` acceptance suite and the release-gate tests. |
 | `website/` | The static marketing site, including a committed real run bundle at `website/demo/bundle` that `benchy verify` checks offline. Not part of the installed package. |
-| `ops/` | Maintainers' agent control plane: team roles, policy, budget, the north star, dated reports, and the scripts that run local CI and the merge gate. Not part of the installed package or the runtime. |
 
 `install.sh`, `pyproject.toml`, `uv.lock`, and the `Makefile` are the install and
 build entry points; `.github/` holds the CI workflow, and `AGENTS.md` holds the
@@ -129,9 +129,11 @@ operating rules for AI coding agents working in this repository.
 ## Known boundaries
 
 Short version: not a hosted SaaS, not a mid-trial resume system, not
-multi-container, not a native Windows app, not a leaderboard, and not yet proof
-of model quality — there is no real agent PASS yet. The full list, with evidence
-and the live gaps, is [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md).
+multi-container, not a native Windows app, not a leaderboard; real-agent PASSes
+exist, but onboarding an unseen repository was still 0/10 in the last recorded
+sweep. The full list, with evidence and the live gaps, is
+[`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) and the current evidence snapshot is
+[`docs/PROGRESS.md`](docs/PROGRESS.md).
 
 ## Testing
 

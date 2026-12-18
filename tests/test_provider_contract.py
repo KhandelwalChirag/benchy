@@ -5,10 +5,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from evalops.exec.base import ExecResult
-from evalops.exec.fake import FakeProvider
-from evalops.exec.ssh import SSHProvider
-from evalops.provider_contract import render_contract, run_contract
+from benchy.kernel.exec.base import ExecResult
+from benchy.kernel.exec.fake import FakeProvider
+from benchy.kernel.exec.ssh import SSHProvider
+from benchy.kernel.provider_contract import render_contract, run_contract
 
 
 @dataclass
@@ -35,7 +35,7 @@ def test_fake_provider_satisfies_the_contract():
 
 def test_a_leaky_provider_fails_the_contract():
     """The contract has teeth: sharing sandboxes must be caught."""
-    from evalops.exec.base import ExecutionProvider
+    from benchy.kernel.exec.base import ExecutionProvider
 
     class _LeakyProvider(ExecutionProvider):
         name = "leaky"
@@ -59,7 +59,7 @@ def test_a_leaky_provider_fails_the_contract():
 
 def test_ssh_provider_startup_check_ok(monkeypatch):
     """SSH provider with valid host and tools passes startup_check."""
-    from evalops.exec.ssh import SSHProvider
+    from benchy.kernel.exec.ssh import SSHProvider
 
     def fake_run(*args, **kwargs):
         cmd = args[4] if len(args) > 4 else kwargs.get("command", "")
@@ -70,14 +70,14 @@ def test_ssh_provider_startup_check_ok(monkeypatch):
             return _fake_ssh_result(0, f"/usr/bin/{tool}\n")
         return _fake_ssh_result(0)
 
-    monkeypatch.setattr("evalops.exec.ssh._run_ssh", fake_run)
+    monkeypatch.setattr("benchy.kernel.exec.ssh._run_ssh", fake_run)
     provider = SSHProvider(host="example.com", user="root")
     assert provider.startup_check() is None
 
 
 def test_ssh_provider_startup_check_no_host():
     """SSH provider without host fails startup_check."""
-    from evalops.exec.ssh import SSHProvider
+    from benchy.kernel.exec.ssh import SSHProvider
 
     provider = SSHProvider(host="", user="root")
     result = provider.startup_check()
@@ -86,7 +86,7 @@ def test_ssh_provider_startup_check_no_host():
 
 
 def test_ssh_provider_is_registered_in_cli():
-    from evalops.cli import _provider
+    from benchy.kernel.cli import _provider
     provider = _provider("ssh")
     assert isinstance(provider, SSHProvider)
     assert provider.name == "ssh"

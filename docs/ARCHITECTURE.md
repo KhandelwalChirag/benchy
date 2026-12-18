@@ -2,7 +2,7 @@
 
 ```
                        ┌──────────────────────────────────────────────┐
-                       │                 CLI (evalops)                │
+                       │              CLI (benchy.kernel)             │
                        │ demo · health · run · tb-* · verify · report │
                        └──────────────────────┬───────────────────────┘
                                               │
@@ -95,23 +95,22 @@ process-runtime / no-git fallback. See
 
 ## Dashboard
 
-`evalops site --runs runs --out site` renders every run into a static,
+`python -m benchy.kernel site --runs runs --out site` renders every run into a static,
 dependency-free website: aggregate KPIs, per-run reports with denominator
 integrity, trials and verdicts, exclusions, integrity signals, automation audit,
 the full event log, and every evidence artifact (rendered and downloadable).
-`evalops serve` builds it and serves it locally. See `evalops/site.py`.
+`python -m benchy.kernel serve` builds it and serves it locally. See `benchy/kernel/site.py`.
 
 ## Design lineage
 
-This implementation follows `../benchmark-product-doc/` (sections 01–07):
-domain research, product definition, architecture decisions (D1–D9), the
-agentic automation layer, supervision, status, and the Spike D spec. Where
-implementation reality diverged, the docs carry a build-status note.
+See [`PRODUCT_VISION.md`](PRODUCT_VISION.md) for product direction and
+[`PROGRESS.md`](PROGRESS.md) for the evidence-backed implementation state.
 
 ## Benchy product modules (as shipped)
 
-The diagram above is the evalops kernel. The product adds `benchy/` on top of
-it; `benchy/` imports `evalops/`, never the reverse.
+The diagram above is the measurement kernel in `benchy/kernel/`. The product
+adds `benchy/` on top of it; `benchy/` imports `benchy.kernel/`, never the
+reverse.
 
 ```text
 benchy/
@@ -135,6 +134,6 @@ benchy/
   fixtures/         demo harness (a real subprocess agent) and fixture material
 ```
 
-The `evalops/` package underneath supplies the hardened primitives: canonical
-hashing, sandbox contracts, the existing Docker provider, pricing helpers, and
-the original benchmark harness adapters.
+The `benchy/kernel/` package underneath supplies the hardened primitives:
+canonical hashing, sandbox contracts, the existing Docker provider, pricing
+helpers, and the original benchmark harness adapters.

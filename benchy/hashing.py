@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from evalops.core.hashing import hash_tree, sha256_bytes, sha256_file, sha256_text  # re-export
+from benchy.kernel.core.hashing import hash_tree, sha256_bytes, sha256_file, sha256_text  # re-export
 
 
 def now() -> float:

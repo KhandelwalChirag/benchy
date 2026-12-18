@@ -26,9 +26,9 @@ from benchy.execution.harness_image import (
     render_git_dockerfile,
 )
 from benchy.hashing import sha256_json
-from evalops.core.recipe import Recipe
-from evalops.exec.base import SandboxError
-from evalops.exec.local_docker import DockerSandbox
+from benchy.kernel.core.recipe import Recipe
+from benchy.kernel.exec.base import SandboxError
+from benchy.kernel.exec.local_docker import DockerSandbox
 
 # A harness that needs no install step (the frozen demo-harness shape): the
 # derived harness image falls back to the benchmark base image, so the image
@@ -424,7 +424,7 @@ def test_patch_mode_group_discloses_the_effective_exec_user(
 
 
 def test_missing_git_still_fails_loudly_instead_of_collecting_an_empty_patch(monkeypatch):
-    import evalops.exec.local_docker as local_docker
+    import benchy.kernel.exec.local_docker as local_docker
 
     calls: list[list[str]] = []
 

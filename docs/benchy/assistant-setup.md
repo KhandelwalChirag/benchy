@@ -2,7 +2,7 @@
 
 **Status:** implemented (T4, OSS-007)
 **Owner:** onboarding
-**Related:** [05-harness-onboarding.md](05-harness-onboarding.md), [09-security-and-isolation.md](09-security-and-isolation.md)
+**Related:** [ARCHITECTURE.md](../ARCHITECTURE.md), [RUNTIME.md](../RUNTIME.md)
 
 Benchy can use an external coding assistant to explore a repository and propose
 a `HarnessManifest` draft. The assistant is deliberately not trusted: it reads a
@@ -121,7 +121,7 @@ prompt per benchmark family. At minimum:
 The assistant cannot set `manifest_id`, `content_hash`, `status`, `frozen_at`, or
 `source`. The agent merges the assistant's draft over the deterministic baseline
 for missing optional fields, strips identity/status fields, re-applies the
-trusted source, and canonicalises through `evalops.contracts.harness.HarnessManifest`.
+trusted source, and canonicalises through `benchy.kernel.contracts.harness.HarnessManifest`.
 
 ## 3. Response contract and policy validation
 
@@ -445,8 +445,8 @@ cp -a ~/.local/share/opencode/opencode.db \
 cp -a ~/.config/opencode/cli.json \
       "$STATE/opencode-home/.config/opencode/cli.json"
 
-cd /mnt/c/Users/hkhan/evalops-wt/oss-007
-timeout 1200 /mnt/c/Users/hkhan/evalops/.venv/bin/python scripts/live_assistant_setup.py \
+cd /mnt/c/Users/hkhan/benchy
+timeout 1200 /mnt/c/Users/hkhan/benchy/.venv/bin/python scripts/live_assistant_setup.py \
   --home /tmp/opencode/oss-007/benchy-home-mini3 \
   --repo /tmp/opencode/oss-007/repos/mini-swe-agent \
   --assistant opencode \
@@ -455,7 +455,7 @@ timeout 1200 /mnt/c/Users/hkhan/evalops/.venv/bin/python scripts/live_assistant_
   --assistant-home /tmp/opencode/oss-007/opencode-home \
   --assistant-timeout 300
 
-timeout 1200 /mnt/c/Users/hkhan/evalops/.venv/bin/python scripts/live_assistant_setup.py \
+timeout 1200 /mnt/c/Users/hkhan/benchy/.venv/bin/python scripts/live_assistant_setup.py \
   --home /tmp/opencode/oss-007/benchy-home-aider \
   --repo /tmp/opencode/oss-007/repos/aider \
   --assistant opencode \

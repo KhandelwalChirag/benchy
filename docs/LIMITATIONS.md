@@ -1,7 +1,7 @@
 # Known limitations — what this is not
 
-**Status:** current as of 2026-11-16, Benchy 2.1.0.
-**Companion:** [`LIMITS.md`](LIMITS.md) is the older measurement-kernel limit list;
+**Status:** current as of 2026-12-15, Benchy 2.1.0.
+**Companion:** [`PROGRESS.md`](PROGRESS.md) records the latest measured evidence;
 this document is the product-level “what this is not”, written for evaluators and
 launch readers.
 
@@ -80,23 +80,23 @@ limitation in this worktree, not a roadmap promise.
 - Sandboxes protect the measurement, not the host from a deliberately malicious
   task you chose to run.
 
-## 6. No real agent PASS yet
+## 6. Real-agent proof is narrow
 
 This is the most important limitation for launch claims.
 
 - The deterministic acceptance demo is a **fixture** run: the built-in
   `terminal-bench-lite` tasks and `fixture-model`, scored **2/2, 0 excluded**,
   bundle verified. It proves plumbing and evidence, not model quality.
-- The real-model canary is a **FAIL**: `cargo-flight-dispatch` on NVIDIA NIM
-  with mini-swe-agent 2.4.6, **1 attempted / 1 scored / 0 excluded**, 11 of 40
-  verifier checks failed, 27 calls, 419 s, cost **unknown**. Its bundle verifies.
-  It is published in [`EXAMPLE-REPORT.md`](EXAMPLE-REPORT.md).
-- There is **no real coding-agent PASS** on a real benchmark task with zero
-  exclusions and a verified bundle. Do not read the fixture demo as one.
-- The real full 12-task run has not happened. The 12-task smoke set has been
-  triaged to 12 healthy tasks, but the last all-task real run predates the
-  fixes and excluded every trial as `INFRA_ENV`. A fresh 12-task run with zero
-  infrastructure exclusions is still the next proof.
+- Later sweeps recorded **10 real-agent PASSes** on healthy tasks with verified
+  bundles, 3 of them through `benchy handoff evaluate`; those results are
+  summarized in [`PROGRESS.md`](PROGRESS.md). The real-model canary in
+  [`EXAMPLE-REPORT.md`](EXAMPLE-REPORT.md) is still a disclosed FAIL.
+- **Onboarding an unseen repository is still 0/10** in the latest recorded
+  sweep, and time-to-first-trial is unmeasured for unseen repos. There is no
+  proven zero-touch rate above zero yet.
+- The full 12-task real-agent run with zero infrastructure exclusions has not
+  been recorded. The 12-task smoke set is triaged to healthy tasks, but a fresh
+  full run remains the next proof.
 
 ## 7. Harness portability is bounded
 

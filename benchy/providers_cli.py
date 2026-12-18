@@ -58,13 +58,13 @@ def _print(value: Any, as_json: bool = False) -> None:
 
 
 def build_provider(name: str):
-    from evalops.provider_contract import get_provider
+    from benchy.kernel.provider_contract import get_provider
 
     return get_provider(name)
 
 
 def cmd_providers_check(args: argparse.Namespace) -> int:
-    from evalops.provider_contract import render_contract, run_contract
+    from benchy.kernel.provider_contract import render_contract, run_contract
 
     for name in [n.strip() for n in (args.provider or "").split(",") if n.strip()] or ["fake"]:
         try:
@@ -87,7 +87,7 @@ def cmd_providers_check(args: argparse.Namespace) -> int:
 
 
 def cmd_providers_list(args: argparse.Namespace) -> int:
-    from evalops.provider_contract import PROVIDER_NAMES, provider_supported, provider_unsupported_reason
+    from benchy.kernel.provider_contract import PROVIDER_NAMES, provider_supported, provider_unsupported_reason
 
     rows = []
     for name in PROVIDER_NAMES:

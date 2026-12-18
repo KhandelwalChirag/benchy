@@ -574,7 +574,7 @@ def register_terminal_bench(
 ) -> BenchmarkVersion:
     """Register Terminal-Bench 2.x tasks through the v1 loader contract.
 
-    Reuses ``evalops.tasks.terminal_bench.load_terminal_bench`` so registration
+    Reuses ``benchy.kernel.tasks.terminal_bench.load_terminal_bench`` so registration
     preserves ``task.toml`` (artifacts, resources, timeouts), both Dockerfiles
     and build contexts, the workdir, the full ``tests/`` verifier tree, and the
     ``/logs/verifier/reward.txt`` verdict contract. Gold files are stored
@@ -598,7 +598,7 @@ def register_terminal_bench(
         image_reference,
         validate_image_policy,
     )
-    from evalops.tasks.terminal_bench import load_terminal_bench
+    from benchy.kernel.tasks.terminal_bench import load_terminal_bench
 
     if not task_dirs:
         raise ValueError("at least one Terminal-Bench task directory is required")
@@ -852,7 +852,7 @@ def register_terminal_bench(
             "license_source": license_source,
             "task_licenses": dict(sorted(task_licenses.items())),
             "separate_verifier": True,
-            "loader": "evalops.tasks.terminal_bench.load_terminal_bench",
+            "loader": "benchy.kernel.tasks.terminal_bench.load_terminal_bench",
             "image_policy": {
                 "cache": image_cache,
                 "visibility": image_visibility,

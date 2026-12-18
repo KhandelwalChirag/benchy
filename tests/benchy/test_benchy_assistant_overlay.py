@@ -1,6 +1,6 @@
 """The assistant overlay channel (E2-writer).
 
-Contract: ``ops/specs/E2-additive-authority.md`` §1.1-§1.3 and §3.1 — a bounded
+Contract: the onboarding overlay and classifier tests — a bounded
 ``overlay`` array on the setup-assistant response is applied by the agent through
 ``fs.write`` *before* the manifest is normalized, so the runtime-derived digest
 lands in the same round as the gate run. Attempt 0 stays manifest-only, the

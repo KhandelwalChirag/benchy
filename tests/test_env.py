@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from evalops.core.env import (
+from benchy.kernel.core.env import (
     candidate_env_files,
     list_secrets,
     load_dotenv_file,

@@ -1,6 +1,6 @@
 """The overlay write channel.
 
-Frozen contract: ``ops/specs/E2-additive-authority.md`` §1.1-§1.3. An overlay is a
+The overlay contract is defined by the onboarding overlay tests. An overlay is a
 build-context/launch layer, never a patch to the harness tree: writes are confined
 to ``Dockerfile``, ``context/**`` and ``runtime/**`` under ``overlay_root``, every
 refusal carries a §1.2 machine-readable code, and the digest is runtime-derived

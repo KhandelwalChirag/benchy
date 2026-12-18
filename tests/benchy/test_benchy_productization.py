@@ -824,7 +824,7 @@ def test_tiny_budget_warning_keeps_sub_cent_precision(context, frozen_harness, b
 
 
 def test_container_providers_must_declare_security_profile():
-    from evalops.provider_contract import (
+    from benchy.kernel.provider_contract import (
         REQUIRED_SECURITY_PROFILE_KEYS,
         security_profile_check,
     )
@@ -869,8 +869,8 @@ def test_container_providers_must_declare_security_profile():
 
 
 def test_docker_provider_declares_truthful_security_profile():
-    from evalops.exec.local_docker import DockerProvider
-    from evalops.provider_contract import (
+    from benchy.kernel.exec.local_docker import DockerProvider
+    from benchy.kernel.provider_contract import (
         REQUIRED_SECURITY_PROFILE_KEYS,
         security_profile_check,
     )

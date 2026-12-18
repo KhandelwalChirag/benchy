@@ -13,8 +13,8 @@ import subprocess
 
 import pytest
 
-from evalops.core.recipe import Recipe
-from evalops.exec.local_docker import DockerProvider
+from benchy.kernel.core.recipe import Recipe
+from benchy.kernel.exec.local_docker import DockerProvider
 
 
 def docker_available() -> bool:
@@ -108,7 +108,7 @@ def test_basic_ops_and_tree_hash_reproducibility():
         assert first.get_text("nested/dir/file.txt") == "hi"
 
         # no git in this image: patch operations must fail loudly, not guess
-        from evalops.exec.base import SandboxError
+        from benchy.kernel.exec.base import SandboxError
 
         with pytest.raises(SandboxError, match="git is not available"):
             first.has_changes()

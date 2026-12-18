@@ -96,7 +96,7 @@ evidence in this release.
   install → `benchy up` → guided setup → run → verified evidence;
   `docs/QUICKSTART.md`, `docs/LIMITATIONS.md`, `docs/EXAMPLE-REPORT.md` with a
   committed real-model canary bundle, `docs/DOCS-VERIFICATION.md` with the
-  command → result record, and `docs/LAUNCH-POST.md`. Real guided-flow
+  command → result record. Real guided-flow
   screenshots/GIF captured from Chromium, plus
   `tests/benchy/test_oss_docs_contract.py` to keep documented commands, links,
   assets, and example bundles honest.
@@ -143,7 +143,7 @@ evidence in this release.
 - Locally run release gates: full `pytest -q`, `tests/test_docker_integration.py`,
   and `tests/launch` with Docker 29.7.2. Exact counts, artifact hashes, and the
   clean-install checks are in
-  [`docs/RELEASE-2.1.0.md`](docs/RELEASE-2.1.0.md).
+  release notes.
 - **No real coding-agent PASS.** OSS-004 is blocked on model quality: five real
   scored trials on four healthy Terminal-Bench tasks produced
   `MODEL_FAIL` and no PASS. The release does not relabel fixture passes as real

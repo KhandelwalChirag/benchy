@@ -1547,7 +1547,7 @@ class OnboardingAgent:
         errors = _manifest_policy_errors(merged)
         if errors:
             return None, errors
-        from evalops.contracts.harness import HarnessManifest
+        from benchy.kernel.contracts.harness import HarnessManifest
 
         try:
             canonical = HarnessManifest.from_dict(merged)

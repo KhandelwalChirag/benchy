@@ -705,7 +705,7 @@ def test_health_json_unreachable_api_exits_nonzero(capsys):
     code = main(["health", "--url", url, "--json"])
     captured = capsys.readouterr()
 
-    # Non-zero is what makes `if ! ... health` in ops/bin/watchdog.sh true.
+    # Non-zero is what a health check treats as down.
     assert code == cli.EXIT_INFRA
     assert code != 0
     payload = json.loads(captured.out)

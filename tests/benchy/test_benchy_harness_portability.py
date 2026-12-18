@@ -25,8 +25,8 @@ from benchy.execution.harness_image import (
 from benchy.executor import TrialExecutor
 from benchy.states import ManifestStatus
 from benchy.timeouts import resolve_trial_timeout
-from evalops.core.recipe import Recipe
-from evalops.exec.local_docker import DockerSandbox
+from benchy.kernel.core.recipe import Recipe
+from benchy.kernel.exec.local_docker import DockerSandbox
 
 
 def _mini_manifest(version: str = "2.4.6") -> dict:
@@ -597,7 +597,7 @@ def test_report_discloses_the_effective_timeout(context, run_factory):
 
 
 def test_docker_put_bytes_preserves_binary_and_sets_readable_mode(monkeypatch):
-    import evalops.exec.local_docker as local_docker
+    import benchy.kernel.exec.local_docker as local_docker
 
     payload = b"\x00\xffbenchy-binary\x00"
     calls: list[list[str]] = []
@@ -626,7 +626,7 @@ def test_docker_put_bytes_retries_as_root_when_image_user_cannot_mkdir(monkeypat
     "Permission denied" before the gold command could start. Parent creation
     (and chmod) must fall back to root exactly once, then continue normally.
     """
-    import evalops.exec.local_docker as local_docker
+    import benchy.kernel.exec.local_docker as local_docker
 
     calls: list[list[str]] = []
 

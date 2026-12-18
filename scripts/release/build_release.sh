@@ -10,8 +10,8 @@
 #   bash scripts/release/build_release.sh --skip-install-check
 #
 # Outputs:
-#   dist/evalops-<version>-py3-none-any.whl
-#   dist/evalops-<version>.tar.gz
+#   dist/benchy-<version>-py3-none-any.whl
+#   dist/benchy-<version>.tar.gz
 #   dist/SHA256SUMS
 #   docs/release/<version>/SHA256SUMS
 #   docs/release/<version>/sbom.cdx.json
@@ -55,7 +55,7 @@ problems: list[str] = []
 project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]
 if project["version"] != version:
     problems.append(f"pyproject.toml version {project['version']} != {version}")
-for module in ("benchy", "evalops"):
+for module in ("benchy", "benchy/kernel"):
     text = Path(module, "__init__.py").read_text(encoding="utf-8")
     match = re.search(r'^__version__\s*=\s*"([^"]+)"', text, re.MULTILINE)
     if not match or match.group(1) != version:
@@ -91,8 +91,8 @@ mkdir -p dist "$RELEASE_DIR"
 uv build --wheel --out-dir dist
 uv build --sdist --out-dir dist
 
-WHEEL="$(ls dist/evalops-"$VERSION"-*.whl)"
-SDIST="dist/evalops-$VERSION.tar.gz"
+WHEEL="$(ls dist/benchy-"$VERSION"-*.whl)"
+SDIST="dist/benchy-$VERSION.tar.gz"
 test -f "$SDIST"
 test -f "$WHEEL"
 
@@ -185,14 +185,14 @@ if [ "$SKIP_INSTALL_CHECK" = "0" ]; then
 import os
 import sys
 import benchy
-import evalops
 from benchy import build_info
+from benchy import kernel as benchy_kernel
 
 expected = sys.argv[1]
 expected_commit = sys.argv[2] if len(sys.argv) > 2 else ""
 assert benchy.__version__ == expected, benchy.__version__
-assert evalops.__version__ == expected, evalops.__version__
-for module in (benchy, evalops):
+assert benchy_kernel.__version__ == expected, benchy_kernel.__version__
+for module in (benchy, benchy_kernel):
     path = os.path.realpath(module.__file__)
     assert path.startswith(os.path.realpath(sys.prefix)), path
 # `build_identity` is exactly the dict `/api/v1/health` serves as `build`.
@@ -201,7 +201,7 @@ if expected_commit:
     assert identity["source"] == "stamped", identity
     assert identity["commit"] == expected_commit, identity
 print(
-    f"Import check: benchy {benchy.__version__} / evalops {evalops.__version__} "
+    f"Import check: benchy {benchy.__version__} / kernel {benchy_kernel.__version__} "
     f"from {os.path.dirname(benchy.__file__)}; "
     f"/health build.source={identity['source']} commit={(identity['commit'] or 'none')[:12]}"
 )

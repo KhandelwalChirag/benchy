@@ -5,13 +5,13 @@
 
 # `PY` is overridable so a tree without its own virtualenv (a `git worktree`
 # checkout) can borrow the main one and still test its own code:
-#   make launch-gate PY=/mnt/c/Users/hkhan/evalops/.venv/bin/python
+#   make launch-gate PY=/mnt/c/Users/hkhan/benchy/.venv/bin/python
 PY ?= .venv/bin/python
 BENCHY ?= $(dir $(PY))benchy
 # `$(PY) -m pytest`, never the `.venv/bin/pytest` console script: the console
 # script leaves the editable-install finder in charge, so from a worktree
 # `benchy` resolves to the MAIN repo and a green run can describe the wrong
-# tree (proved: probe test imported /mnt/c/Users/hkhan/evalops/benchy under the
+# tree (proved: probe test imported /mnt/c/Users/hkhan/benchy/benchy under the
 # console script, the worktree copy under `-m pytest`). `-m pytest` puts the
 # cwd -- the tree under test -- first on sys.path.
 PYTEST := $(PY) -m pytest

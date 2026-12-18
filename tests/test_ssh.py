@@ -8,9 +8,9 @@ from unittest.mock import patch
 
 import pytest
 
-from evalops.core.recipe import Recipe
-from evalops.exec.base import ExecResult
-from evalops.exec.ssh import SSHProvider, SSHSandbox, _run_ssh, _ssh_args, _scp_args
+from benchy.kernel.core.recipe import Recipe
+from benchy.kernel.exec.base import ExecResult
+from benchy.kernel.exec.ssh import SSHProvider, SSHSandbox, _run_ssh, _ssh_args, _scp_args
 
 
 # ------------------------------------------------------------------- helpers
@@ -106,8 +106,8 @@ def _patch_run_ssh(monkeypatch, results):
     def fake_run(*args, **kwargs):
         return next(iterator)
 
-    monkeypatch.setattr("evalops.exec.ssh._run_ssh", fake_run_ssh)
-    monkeypatch.setattr("evalops.exec.ssh._run", fake_run)
+    monkeypatch.setattr("benchy.kernel.exec.ssh._run_ssh", fake_run_ssh)
+    monkeypatch.setattr("benchy.kernel.exec.ssh._run", fake_run)
 
 
 def test_ssh_sandbox_exec(monkeypatch, tmp_path):
@@ -196,7 +196,7 @@ def test_startup_check_ssh_unreachable(monkeypatch):
     def fake_run(*args, **kwargs):
         return _fake_ssh_result(255, "", "Connection refused")
 
-    monkeypatch.setattr("evalops.exec.ssh._run_ssh", fake_run)
+    monkeypatch.setattr("benchy.kernel.exec.ssh._run_ssh", fake_run)
     provider = SSHProvider(host="example.com", user="root")
     result = provider.startup_check()
     assert result is not None
@@ -214,7 +214,7 @@ def test_startup_check_ssh_ok(monkeypatch):
             return _fake_ssh_result(0, f"/usr/bin/{tool}\n")
         return _fake_ssh_result(0)
 
-    monkeypatch.setattr("evalops.exec.ssh._run_ssh", fake_run_ssh)
+    monkeypatch.setattr("benchy.kernel.exec.ssh._run_ssh", fake_run_ssh)
     provider = SSHProvider(host="example.com", user="root")
     assert provider.startup_check() is None
 
@@ -292,7 +292,7 @@ def test_ssh_destroy_is_idempotent(monkeypatch):
 
 
 def test_ssh_provider_is_registered_in_cli():
-    from evalops.cli import _provider
+    from benchy.kernel.cli import _provider
     provider = _provider("ssh")
     assert isinstance(provider, SSHProvider)
     assert provider.name == "ssh"

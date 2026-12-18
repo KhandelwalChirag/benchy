@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import json
 
-from evalops.adapters.fake import FakeAdapter
-from evalops.core.models import RunConfig
-from evalops.exec.fake import FakeProvider
-from evalops.orchestrator.run import RunOrchestrator
-from evalops.site import build_site, discover_runs
-from evalops.tasks.demo import build_demo
+from benchy.kernel.adapters.fake import FakeAdapter
+from benchy.kernel.core.models import RunConfig
+from benchy.kernel.exec.fake import FakeProvider
+from benchy.kernel.orchestrator.run import RunOrchestrator
+from benchy.kernel.site import build_site, discover_runs
+from benchy.kernel.tasks.demo import build_demo
 
 
 def _run_demo(root):

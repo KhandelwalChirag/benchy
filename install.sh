@@ -18,7 +18,7 @@ set -euo pipefail
 MIN_PY_MAJOR=3
 MIN_PY_MINOR=11
 
-REPO_URL="${BENCHY_REPO_URL:-https://github.com/KhandelwalChirag/evalops.git}"
+REPO_URL="${BENCHY_REPO_URL:-https://github.com/KhandelwalChirag/benchy.git}"
 REF="${BENCHY_INSTALL_REF:-master}"
 INSTALL_DIR="${BENCHY_INSTALL_DIR:-$HOME/.benchy/src}"
 
@@ -116,7 +116,7 @@ if [ -n "$REFUSAL" ] && [ "$DRY_RUN" != "1" ]; then
   fail "$REFUSAL"
 fi
 
-if [ -f ./pyproject.toml ] && grep -q 'name = "evalops"' ./pyproject.toml 2>/dev/null; then
+if [ -f ./pyproject.toml ] && grep -q 'name = "benchy"' ./pyproject.toml 2>/dev/null; then
   SRC="$(pwd)"
   CHECKOUT=1
   say "Installing Benchy from this checkout: $SRC"
@@ -138,7 +138,7 @@ if [ "$DRY_RUN" = "1" ]; then
   if [ -n "$REFUSAL" ]; then
     say "Would refuse: $REFUSAL"
   elif [ "$INSTALLER" = "uv" ]; then
-    say "Would run: uv tool install --force --from $SRC evalops"
+    say "Would run: uv tool install --force --from $SRC benchy"
   elif [ "$INSTALLER" = "pipx" ]; then
     say "Would run: pipx install --force $SRC"
   else
@@ -166,7 +166,7 @@ fi
 case "$INSTALLER" in
   uv)
     say "Installing with uv tool..."
-    uv tool install --force --from "$SRC" evalops
+    uv tool install --force --from "$SRC" benchy
     BIN_DIR="$(uv tool dir --bin 2>/dev/null || true)"
     if [ -n "$BIN_DIR" ]; then export PATH="$BIN_DIR:$PATH"; fi
     ;;
