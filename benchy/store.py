@@ -1710,7 +1710,9 @@ class Store:
                     "SELECT 1 FROM leases WHERE run_id=? AND trial_id=? AND fence=? "
                     "AND status='ACTIVE' AND expires_at>=?", (run_id, trial_id, fence, now()),
                 ).fetchone()
-                if not lease or run["status"] not in {"RUNNING", "QUEUED"}:
+                # Pause only stops new claims: a trial holding a live fenced
+                # lease finishes. Cancel revokes the lease and the status.
+                if not lease or run["status"] not in {"RUNNING", "QUEUED", "PAUSED"}:
                     raise BudgetDenied("trial lease is no longer active")
             elif run["status"] not in {"DRAFT", "PLANNED"}:
                 raise BudgetDenied("run preflight is no longer active")

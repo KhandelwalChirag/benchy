@@ -445,17 +445,21 @@ class Gateway:
                 body = json.dumps(request_body).encode("utf-8")
 
         reservation = None
+        granted_by_budget = 0
         if self.config.budget_ledger is not None:
             requested = request_body.get(token_key)
             ceiling = int(self.config.max_tokens_per_call or 32768)
             if type(requested) is int and requested > 0:
                 ceiling = min(ceiling, requested)
+            wanted = ceiling
             try:
                 reservation, ceiling = self.config.budget_ledger.reserve(
                     self.config.model, request_body, ceiling,
                 )
             except BudgetDenied as exc:
                 return self._budget_response(str(exc), request_body)
+            if ceiling < wanted:
+                granted_by_budget = ceiling
             request_body[token_key] = ceiling
             body = json.dumps(request_body).encode("utf-8")
 
@@ -493,6 +497,12 @@ class Gateway:
         if "text/event-stream" in str(resp_headers.get("Content-Type") or "").lower():
             streamed = True
 
+        used = response_usage(payload)
+        truncated = (
+            "run budget truncated the model response"
+            if granted_by_budget and used and used["completion_tokens"] >= granted_by_budget
+            else ""
+        )
         self.record(
             path=path,
             request_body=request_body,
@@ -500,6 +510,7 @@ class Gateway:
             status=status,
             duration_s=time.time() - started,
             streamed=streamed,
+            budget_truncated=truncated,
         )
         return status, resp_headers, payload, request_body, streamed
 
@@ -538,6 +549,7 @@ class Gateway:
         duration_s: float,
         streamed: bool,
         budget_reason: str = "",
+        budget_truncated: str = "",
     ) -> CallRecord:
         prompt_tokens = 0
         completion_tokens = 0
@@ -617,7 +629,7 @@ class Gateway:
                 if isinstance(response_json, dict) and status >= 400
                 else ""
             ),
-            budget_exceeded=budget_reason,
+            budget_exceeded=budget_reason or budget_truncated,
             cost_status=record_status,
             usage_known=usage_known,
         )
@@ -640,9 +652,9 @@ class Gateway:
             )
             if status >= 400:
                 self.stats.errors += 1
-            if budget_reason:
+            if budget_reason or budget_truncated:
                 self.stats.budget_exceeded = True
-                self.stats.budget_reason = budget_reason
+                self.stats.budget_reason = budget_reason or budget_truncated
         if self.config.on_call is not None:
             try:
                 self.config.on_call(record.to_dict())
