@@ -165,6 +165,10 @@ def kinds_for(total: int, *, fail: int = 0, excluded: int = 0, unstable: int = 0
 def scenarios() -> dict[str, dict]:
     return {
         "mixed": make_run("run_aa12", kinds_for(12, fail=3, excluded=2, unstable=1), age_s=1800),
+        "one": make_run("run_one1", ["pass"], age_s=600),
+        "two": make_run("run_two2", ["pass", "fail"], age_s=600),
+        "three": make_run("run_tri3", ["pass", "excluded", "pass"], age_s=600),
+        "five": make_run("run_fiv5", ["pass", "fail", "pass", "unstable", "pass"], age_s=600),
         "prior": make_run("run_bb12", kinds_for(12, fail=5, excluded=1, seed=9), age_s=90000, seed=11),
         "older": make_run("run_cc12", kinds_for(12, fail=7, seed=5), age_s=200000, seed=13),
         "big": make_run("run_dd80", kinds_for(80, fail=17, excluded=6, unstable=3), cost_status="UNKNOWN", age_s=7200),

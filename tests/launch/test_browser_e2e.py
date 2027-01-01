@@ -354,6 +354,99 @@ def test_only_running_blades_loop(live_server, page):
     assert looping and all(looping), looping
 
 
+@pytest.mark.parametrize("name", ["one", "two", "three", "five"])
+def test_few_trials_are_slim_blades_named_outside_the_dial(live_server, page, name):
+    item = _open_fixture_run(live_server, page, name)
+    expect(page.locator("[data-blade]")).to_have_count(len(item["trials"]))
+    expect(page.locator("[data-rotor] .callout")).to_have_count(len(item["trials"]))
+    # No blade is wider than a slim sector of the dial, and no name sits on it.
+    assert page.evaluate(
+        """() => {
+          const mids = [...document.querySelectorAll('[data-blade]')].map(b => Number(b.dataset.mid));
+          const dial = document.querySelector('[data-rotor] .ticks').getBoundingClientRect();
+          return mids.every((m, i) => !i || m - mids[i - 1] <= 40)
+            && [...document.querySelectorAll('[data-rotor] .callout')].every(t => {
+              const box = t.getBoundingClientRect();
+              return box.left >= dial.right && box.right <= document.documentElement.clientWidth;
+            });
+        }"""
+    )
+
+
+def test_trial_detail_never_covers_the_dial(live_server, page):
+    _open_fixture_run(live_server, page, "mixed")
+    page.locator("[data-blade]").first.focus()
+    tip = page.locator(".rotor-tip")
+    expect(tip).to_be_visible()
+    assert tip.bounding_box()["y"] >= page.locator("[data-rotor] svg").bounding_box()["y"] + page.locator(
+        "[data-rotor] svg"
+    ).bounding_box()["height"] - 1
+
+
+def test_dense_rotor_moves_by_arrow_and_picks_the_nearest_blade(live_server, page):
+    _open_fixture_run(live_server, page, "huge")
+    blades = page.locator("[data-blade]")
+    expect(blades).to_have_count(300)
+    blades.first.focus()
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("ArrowRight")
+    expect(blades.nth(2)).to_be_focused()
+    page.keyboard.press("ArrowLeft")
+    expect(blades.nth(1)).to_be_focused()
+    blades.nth(1).evaluate("node => node.blur()")
+    # Just inside the hub ring, off every drawn blade: the closest one answers.
+    dial = page.locator("[data-rotor] .ticks").bounding_box()
+    page.mouse.move(dial["x"] + dial["width"] / 2, dial["y"] + dial["height"] * 0.82)
+    expect(page.locator("[data-blade].near")).to_have_count(1)
+    expect(page.locator(".rotor-tip")).to_be_visible()
+
+
+def _compare(live_server, page, runs: list[dict]) -> None:
+    console_fixtures.install(page, runs)
+    page.goto(f"{live_server['base_url']}/#/compare", wait_until="domcontentloaded")
+    page.locator("[data-compare-unpaired]").wait_for(timeout=30_000)
+
+
+def test_compare_counts_match_the_rows_and_use_shared_tasks(live_server, page):
+    runs = [console_fixtures.scenarios()[name] for name in ("mixed", "prior")]
+    rows_a, rows_b = (run["report"]["per_task"] for run in runs)
+    scored = lambda row: row["passed"] + row["failed"]
+    shared = [(a, b) for a, b in zip(rows_a, rows_b) if scored(a) and scored(b)]
+    _compare(live_server, page, runs)
+    unpaired = page.locator('[data-group="none"] [data-pair]')
+    assert unpaired.count() == len(rows_a) - len(shared) > 0
+    expect(page.locator("[data-compare-unpaired] .stat-value")).to_have_text(str(unpaired.count()))
+    expect(page.locator("[data-outcomes] [data-pair]")).to_have_count(len(rows_a))
+    expect(page.locator("[data-dumbbell]")).to_have_count(0)
+    passed_a, passed_b = (sum(pair[side]["passed"] for pair in shared) for side in (0, 1))
+    expect(page.locator("[data-compare-rate]")).to_contain_text(
+        f"A {passed_a}/{len(shared)}, B {passed_b}/{len(shared)} on {len(shared)} tasks"
+    )
+
+
+def test_compare_keeps_rates_for_repeated_trials(live_server, page):
+    runs = [console_fixtures.scenarios()[name] for name in ("mixed", "prior")]
+    for run in runs:
+        for row in run["report"]["per_task"]:
+            row["passed"] *= 3
+            row["failed"] *= 3
+    _compare(live_server, page, runs)
+    expect(page.locator("[data-dumbbell]")).to_have_count(1)
+    unpaired = page.locator('[data-dumbbell] [data-pair="none"]').count()
+    expect(page.locator("[data-compare-unpaired] .stat-value")).to_have_text(str(unpaired))
+
+
+def test_overview_shows_recent_runs_above_the_fold(live_server, page):
+    page.set_viewport_size({"width": 1280, "height": 800})
+    console_fixtures.install(page, [console_fixtures.scenarios()[n] for n in ("mixed", "prior", "older")])
+    page.goto(f"{live_server['base_url']}/#/", wait_until="domcontentloaded")
+    rows = page.locator("a.run-row")
+    expect(rows).to_have_count(3)
+    second = rows.nth(1).bounding_box()
+    assert second["y"] + second["height"] <= 800, second
+    expect(page.locator(".now-line")).to_have_count(0)
+
+
 @pytest.mark.parametrize("width", [375, 768, 1280, 1920])
 def test_run_pages_never_scroll_sideways(live_server, page, width):
     page.set_viewport_size({"width": width, "height": 900})
@@ -444,7 +537,7 @@ def test_guided_run_reaches_verified_evidence(live_server, page):
 
     # The live run page reaches the terminal state and shows the verified bundle.
     expect(page.locator(".run-id")).to_have_text(run_id, timeout=30_000)
-    expect(page.locator("body")).to_contain_text("COMPLETED", timeout=SETUP_TIMEOUT_MS)
+    expect(page.locator(".run-heading .badge")).to_have_text("Completed", timeout=SETUP_TIMEOUT_MS)
     expect(page.locator("body")).to_contain_text("2/2", timeout=30_000)
     # The badge is its own element, and it is the evidence verdict: wait on the
     # badge, not on the whole body text, so a re-render can never satisfy this
