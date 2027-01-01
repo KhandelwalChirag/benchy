@@ -90,24 +90,24 @@ browser. Keep the default loopback binding unless you have read
 
 ## 4. Guided setup in the browser
 
-Open the dashboard and press **Start evaluation** (or go to `#/setup`). The
-wizard has five steps:
+Open the dashboard and press **New evaluation** (or go to `#/setup`). One page
+asks for four things; everything else has a default.
 
-1. **Repository** — HTTPS URL, `file://`, or a local path; commit/branch; subdir.
-   The fixture shortcut fills `fixture://demo-harness`.
-2. **Benchmark and scope** — one or more benchmark versions with task count,
-   health, verifier mode, license, and digest. Choose a full run or explicit task
-   subset.
-3. **Model and provider** — a configured endpoint, or a custom model id, base
-   URL, and key. Keys are shown only as present/absent after save; the client
-   clears the field and never renders the value back.
-4. **Assistant harness** — Claude Code, Codex, OpenCode, or built-in. The UI
-   reports whether the CLI is installed on the API host; the repository harness
-   found by onboarding remains the executable under measurement.
-5. **Review and start** — immutable task rows, trials, verifier repeats, budget,
-   and concurrency. Press **Start evaluation**.
+1. **Harness repository**: an HTTPS address or a folder on this computer. The
+   fixture shortcut fills `fixture://demo-harness`. **Check** tests that Benchy
+   can reach it; **Start** checks it too.
+2. **Benchmarks**: one or more versions, with their task count. Every task runs
+   unless you choose individual tasks.
+3. **API key**: pick the service and paste its key if it needs one. Keys are
+   never shown, logged or stored in the browser.
+4. **Model**: the page says whether its price is known or unknown.
 
-![Review step of the guided setup](benchy/images/guided-setup-review.png)
+**Advanced** holds the commit, folder, trials, verifier repeats, token and time
+limits, concurrency and assistant. The summary beside the form shows the trial
+count and the spend limit: a dollar limit, or no dollar limit with token limits
+only. Press **Start evaluation**.
+
+![New evaluation with the four answers filled in](benchy/images/guided-setup-review.png)
 
 ### What happens after Start
 
@@ -129,13 +129,15 @@ session. **Cancel setup** is cooperative: a running job reports
 `cancel_requested` and stops at the next phase boundary, not mid-clone or
 mid-gate. A `failed` or `cancelled` session can be retried with its saved inputs.
 
-![Async setup phases with cancel and retry](benchy/images/guided-setup-phases.png)
+The page shows what is running, what finished and the elapsed time, keeps the
+log behind a disclosure, and opens the run page after the first trial.
+
+![Setup progress while the harness is built and checked](benchy/images/guided-setup-phases.png)
 
 ### Concurrency provenance
 
-Leave **Max concurrency** blank to use the `/api/v1/system/capacity`
-recommendation, or set an explicit value. The review panel always reports the
-source:
+Under **Advanced**, leave **Trials at once** blank to use the `/api/v1/system/capacity`
+recommendation, or set an explicit value. The page reports the source:
 
 | Provenance | Meaning |
 |---|---|
@@ -152,7 +154,7 @@ A `$0` budget requires a known-free chat endpoint and built-in setup in the
 dashboard. For finite USD budgets, the run's model preflight and chat requests
 reserve against one shared balance before forwarding. Benchy retains the
 reservation if the worker stops mid-request or the provider omits usage.
-Choose a blank USD field or `--token-only` to run a model with an unknown price.
+Choose **No dollar limit** or `--token-only` to run a model with an unknown price.
 The benchmark budget covers model requests made through the run. Setup assistant
 costs are separate.
 

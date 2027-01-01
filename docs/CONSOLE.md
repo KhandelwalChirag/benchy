@@ -20,7 +20,8 @@ and token use against the run's caps with reservations shown separately, pass
 rate across three or more runs of the same benchmark version (Overview), and
 per-task results grouped by which run did better, or paired pass rates when tasks
 have several trials (Compare). Runs with six trials or fewer name each blade
-beside the dial.
+beside the dial. Past 150 trials the dial grows and the blades are drawn longer
+and solid.
 
 Motion follows events: blades grow once when a run first loads and flash when a
 trial starts or resolves; only running blades keep moving. Reduced motion turns
@@ -31,7 +32,7 @@ files.
 | | |
 |---|---|
 | ![Home](benchy/images/home.png) | ![Guided setup](benchy/images/guided-setup-review.png) |
-| **Home** — recent runs, worker status, recommended slots, and the fixture demo. | **Guided setup** — repository, benchmark, model, assistant, review, task rows, and concurrency. |
+| **Home** — recent runs, worker status, recommended slots, and the fixture demo. | **New evaluation** — repository, benchmarks, API key and model on one page; other settings under Advanced. |
 | ![Run console](benchy/images/guided-run.png) | ![Evidence](benchy/images/guided-evidence.png) |
 | **Run console** — status, score, exclusions, retries, spend, Guardian/issues, system health, live tabs. | **Evidence** — bundle verification, digest, content-addressed artifacts, and hashes. |
 
@@ -52,7 +53,7 @@ repair proposal, a paused or failed run, or a stopped worker.
 
 ## What the console includes
 
-- onboarding wizard with gate checklist and report;
+- one-page setup with a progress view through the first trial, and a harness check page with the gate list and report;
 - live run console: KPI strip, trial grid, event timeline, SSE live terminal;
 - trial drawer: overview, terminal, transcript, verifier repeats, files, events,
   recovery/attempts/checkpoints;
