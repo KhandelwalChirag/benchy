@@ -167,12 +167,12 @@ case "$INSTALLER" in
   uv)
     say "Installing with uv tool..."
     uv tool install --force --from "$SRC" benchy
-    BIN_DIR="$(uv tool dir --bin 2>/dev/null || true)"
-    if [ -n "$BIN_DIR" ]; then export PATH="$BIN_DIR:$PATH"; fi
+    BIN_DIR="$(uv tool dir --bin)" || fail "could not resolve the uv executable directory"
     ;;
   pipx)
     say "Installing with pipx..."
     pipx install --force "$SRC"
+    BIN_DIR="$(pipx environment --value PIPX_BIN_DIR)" || fail "could not resolve the pipx executable directory"
     ;;
   venv)
     VENV="$INSTALL_DIR/.venv"
@@ -182,18 +182,21 @@ case "$INSTALLER" in
     "$VENV/bin/python" -m pip install --quiet "$SRC"
     mkdir -p "$HOME/.local/bin"
     ln -sf "$VENV/bin/benchy" "$HOME/.local/bin/benchy"
-    export PATH="$HOME/.local/bin:$PATH"
-    say "Add $HOME/.local/bin to PATH if it is not already there."
+    BIN_DIR="$HOME/.local/bin"
     ;;
 esac
 
-command -v benchy >/dev/null 2>&1 || fail "benchy was installed but is not on PATH"
+[ -n "$BIN_DIR" ] && [ -x "$BIN_DIR/benchy" ] || fail "the installer did not provide an executable benchy entry point"
+case ":$PATH:" in
+  *":$BIN_DIR:"*) ;;
+  *) say "Add $BIN_DIR to PATH if it is not already there." ;;
+esac
 
 say ""
 say "Benchy installed."
 say "  benchy doctor      # first-run checks"
 say "  benchy up --open   # start the live dashboard"
 say ""
-benchy doctor || true
+"$BIN_DIR/benchy" doctor || true
 say ""
-benchy dashboard || true
+"$BIN_DIR/benchy" dashboard || true

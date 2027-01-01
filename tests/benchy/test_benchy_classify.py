@@ -106,9 +106,9 @@ class _Artifacts:
         return types.SimpleNamespace(sha256="0" * 64)
 
 
-def test_rules_are_the_frozen_ten_rows():
+def test_rules_keep_stable_ids_and_precedence():
     assert [rule.rule_id for rule in RULES] == [
-        f"R{index:02d}" for index in range(1, 11)
+        "R01", "R02", "R03", "R11", "R04", "R05", "R06", "R07", "R08", "R09", "R10"
     ]
     assert {rule.bucket for rule in RULES} == {
         SETUP_FIXABLE,
@@ -210,6 +210,65 @@ def test_classifier_requires_a_rule_and_never_llm_judges():
     assert outcome.classification["reason_code"] == "UNCLASSIFIED_SIGNATURE"
     assert outcome.status == "UNSUPPORTED"
     assert classify("install", "an unlisted failure shape", budget=None).rule_id == ""
+
+
+CLI_SMOKE = """harness family: generic
+protocol: generic
+command: insightagent {instruction}
+exit: 2
+model calls: 0
+gateway: calls=0 errors=0 base_url=http://localhost
+artifact: response.txt exists=False content_matches=False
+no model calls observed: the harness never reached the gateway
+task success was not claimed because 'response.txt' was not created
+harness exited non-zero: 2
+output:
+usage: insightagent [-h] [--once ONCE]
+insightagent: error: unrecognized arguments: task
+"""
+ZERO_GATEWAY = "0 model call(s) observed by the per-trial gateway"
+
+
+def _cli_failures(smoke=CLI_SMOKE, gateway=ZERO_GATEWAY):
+    return [_failure("one_task", smoke), _failure("gateway_transcript", gateway)]
+
+
+def test_cli_parse_error_allows_only_initial_bounded_setup_repair():
+    decision = decide(_cli_failures(), budget=FLOOR, attempt=0)
+    assert decision.classification.rule_id == "R11"
+    assert decision.classification.bucket == SETUP_FIXABLE
+    assert decision.classification.action == "OVERLAY_WRITE"
+    assert not decision.stop
+    assert decide(_cli_failures(), budget=FLOOR, attempt=1).stop
+    assert decide(_cli_failures(), budget=FLOOR, attempt=0, writes=24).stop
+
+
+@pytest.mark.parametrize("smoke,gateway", [
+    (CLI_SMOKE.replace("exit: 2", "exit: 1"), ZERO_GATEWAY),
+    (CLI_SMOKE.replace("model calls: 0", "model calls: 1"), ZERO_GATEWAY),
+    (CLI_SMOKE.replace("calls=0 errors=0", "calls=1 errors=0"), ZERO_GATEWAY),
+    (CLI_SMOKE.replace("calls=0 errors=0", "calls=0 errors=1"), ZERO_GATEWAY),
+    (CLI_SMOKE.replace("error: unrecognized arguments:", "error: invalid choice:"), ZERO_GATEWAY),
+    (CLI_SMOKE.replace("output:\n", ""), ZERO_GATEWAY),
+    (CLI_SMOKE + "Connection refused\n", ZERO_GATEWAY),
+    (CLI_SMOKE, "1 model call(s) observed by the per-trial gateway"),
+])
+def test_cli_parse_error_does_not_authorize_repair_without_all_evidence(smoke, gateway):
+    decision = decide(_cli_failures(smoke, gateway), budget=FLOOR, attempt=0)
+    assert decision.stop
+    assert decision.classification.rule_id != "R11"
+
+
+def test_cli_parse_error_cannot_hide_other_failed_gates_or_repair_a_scored_task():
+    for failures in (
+        [_failure("one_task", CLI_SMOKE)],
+        _cli_failures() + [_failure("no_task_mutation", "tree changed")],
+        _cli_failures() + [_failure("install", INSTALL_MISSING)],
+        [_failure("one_task", CLI_SMOKE.replace("exit: 2", "exit: 0")),
+         _failure("gateway_transcript", "1 model call(s) observed by the per-trial gateway")],
+    ):
+        assert decide(failures, budget=FLOOR, attempt=0).classification.rule_id != "R11"
+    assert classify("gateway_transcript", CLI_SMOKE, budget=FLOOR).rule_id != "R11"
 
 
 def test_repair_stops_at_budget_and_emits_unsupported_with_log():

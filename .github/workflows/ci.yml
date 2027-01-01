@@ -79,6 +79,8 @@ jobs:
       - name: Install Chromium
         run: uv run playwright install --with-deps chromium
       - name: Browser E2E
+        env:
+          BENCHY_REQUIRE_BROWSER: "1"
         run: uv run pytest tests/launch/test_browser_e2e.py -q -rs
 
   # Install matrix: fresh virtualenv, editable install, installed entry point,
@@ -146,6 +148,7 @@ jobs:
             tests/launch/test_performance_smoke.py \
             tests/launch/test_accessibility_smoke.py \
             tests/launch/test_install_matrix.py \
+            tests/launch/test_composite_action.py \
             tests/launch/test_ci_contract.py -q -rs
 
   # OSS-011: pinned dependencies + focused security baseline. The advisory

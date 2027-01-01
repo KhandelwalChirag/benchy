@@ -151,9 +151,10 @@ cp dist/SHA256SUMS "$RELEASE_DIR/SHA256SUMS"
 
 # --- artifact install check ------------------------------------------------
 if [ "$SKIP_INSTALL_CHECK" = "0" ]; then
-  CHECK_ROOT="${RELEASE_CHECK_ROOT:-/tmp/opencode/oss-010/release-check}"
-  rm -rf "$CHECK_ROOT"
-  mkdir -p "$CHECK_ROOT"
+  CHECK_PARENT="${RELEASE_CHECK_ROOT:-${TMPDIR:-/tmp}}"
+  mkdir -p "$CHECK_PARENT"
+  CHECK_ROOT="$(mktemp -d "$CHECK_PARENT/benchy-release-check.XXXXXXXX")"
+  CHECK_ROOT="$(cd "$CHECK_ROOT" && pwd)"
   "$PYTHON" -m venv "$CHECK_ROOT/venv"
   "$CHECK_ROOT/venv/bin/python" -m pip install --quiet --upgrade pip
   "$CHECK_ROOT/venv/bin/python" -m pip install --quiet "$WHEEL"
@@ -171,16 +172,16 @@ if [ "$SKIP_INSTALL_CHECK" = "0" ]; then
         exit 1 ;;
     esac
   fi
-  BENCHY_HOME="$CHECK_ROOT/home" BENCHY_PORT=8810 \
-    "$CHECK_ROOT/venv/bin/benchy" doctor --json > "$CHECK_ROOT/doctor.json" || {
-      echo "doctor failed; output follows" >&2
-      cat "$CHECK_ROOT/doctor.json" >&2
-      exit 1
-    }
   # Run from a neutral directory (no checkout on sys.path) so this proves the
   # installed artifact, not the working tree.
   (
     cd "$CHECK_ROOT"
+    unset PYTHONPATH
+    export BENCHY_HOME="$CHECK_ROOT/wheel-home" BENCHY_RUNTIME=docker BENCHY_SETUP_ASSISTANT=deterministic
+    "$CHECK_ROOT/venv/bin/benchy" doctor --json > "$CHECK_ROOT/doctor.json" || {
+      cat "$CHECK_ROOT/doctor.json" >&2
+      exit 1
+    }
     "$CHECK_ROOT/venv/bin/python" - "$VERSION" "$GIT_COMMIT" <<'PY'
 import os
 import sys
@@ -206,6 +207,11 @@ print(
     f"/health build.source={identity['source']} commit={(identity['commit'] or 'none')[:12]}"
 )
 PY
+    "$CHECK_ROOT/venv/bin/python" "$ROOT/scripts/release/smoke_install.py"
+    "$PYTHON" -m venv "$CHECK_ROOT/sdist-venv"
+    "$CHECK_ROOT/sdist-venv/bin/python" -m pip install --quiet "$ROOT/$SDIST"
+    BENCHY_HOME="$CHECK_ROOT/sdist-home" "$CHECK_ROOT/sdist-venv/bin/python" \
+      "$ROOT/scripts/release/smoke_install.py"
   )
 fi
 

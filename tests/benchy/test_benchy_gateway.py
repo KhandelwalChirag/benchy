@@ -421,3 +421,66 @@ def test_non_streaming_request_body_is_unchanged(tmp_path, upstream):
     assert "stream_options" not in body
     assert body["max_tokens"] == 64
     assert body["temperature"] == 0.2
+
+
+@pytest.mark.parametrize("usage", [None, {"prompt_tokens": 5}, {"prompt_tokens": 5, "completion_tokens": True}])
+def test_nonstreaming_unreported_usage_is_unknown(tmp_path, usage):
+    model = ModelRef(endpoint_id="mep_test", model_id="priced", price_known=True, input_per_1m=1)
+    gateway = Gateway(GatewayConfig("run_test", "trial_test", model, "https://example.invalid"))
+    response = {"choices": [{"message": {"tool_calls": [{"id": "call_test"}]}}], "usage": usage}
+    record = gateway.record(
+        path="/v1/chat/completions", request_body={"messages": []},
+        response_payload=json.dumps(response).encode(), status=200, duration_s=0, streamed=False,
+    )
+    assert record.price_known
+    assert not record.usage_known
+    assert record.cost_status == "UNKNOWN"
+    assert gateway.stats.cost_status == "UNKNOWN"
+
+
+def test_zero_dollar_budget_only_forwards_the_frozen_free_chat_model(tmp_path, upstream):
+    gateway = _gateway(upstream, tmp_path, max_usd=0, max_completion_tokens=20)
+    body = json.dumps({"model": "different-model", "messages": []}).encode()
+    status, *_ = gateway.forward("POST", "/v1/chat/completions", {}, body)
+    assert status == 200
+    assert upstream.bodies[0]["model"] == "test-model"
+    assert gateway.stats.cost_status == "KNOWN_FREE"
+    assert gateway.forward("POST", "/v1/embeddings", {}, body)[0] == 429
+    for model in (
+        ModelRef("mep_paid", "paid", price_known=True, input_per_1m=1),
+        ModelRef("mep_unknown", "unknown"),
+    ):
+        blocked = Gateway(GatewayConfig("run_test", "trial_test", model, gateway.config.upstream_base_url, max_usd=0))
+        assert blocked.forward("POST", "/v1/chat/completions", {}, body)[0] == 429
+    assert len(upstream.bodies) == 1
+
+
+def test_parallel_requests_cannot_use_the_same_remaining_trial_budget(tmp_path, upstream, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Event
+
+    gateway = _gateway(upstream, tmp_path, max_completion_tokens=1)
+    together = Barrier(2)
+    entered = Event()
+    release = Event()
+    original = gateway._send
+
+    def hold(request):
+        entered.set()
+        assert release.wait(timeout=5)
+        return original(request)
+
+    monkeypatch.setattr(gateway, "_send", hold)
+
+    def request():
+        together.wait(timeout=5)
+        return gateway.forward("POST", "/v1/chat/completions", {}, b'{"model":"test-model"}')[0]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = [pool.submit(request), pool.submit(request)]
+        try:
+            assert entered.wait(timeout=5)
+        finally:
+            release.set()
+        assert sorted(result.result(timeout=5) for result in pending) == [200, 429]
+    assert len(upstream.bodies) == 1

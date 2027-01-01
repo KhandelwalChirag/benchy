@@ -294,7 +294,7 @@ def test_gateway_network_error_is_retried_boundedly_then_excluded(context, run_f
         )
         assert claim is not None, f"missing claim for attempt {attempt}"
         assert claim.attempt.attempt == attempt
-        context.executor._fences[trial.trial_id] = claim.lease.fence
+        context.executor._fences[(trial.trial_id, attempt)] = claim.lease.fence
         result = context.executor._handle_infra(
             claim,
             run,

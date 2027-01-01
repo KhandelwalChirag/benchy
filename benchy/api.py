@@ -241,7 +241,9 @@ class SetupSessionIn(Strict):
     benchmark_family: str = "terminal-bench"
     trials_per_task: int = Field(1, ge=1, le=50)
     verification_repeats: int = Field(2, ge=1, le=10)
-    max_usd: Optional[float] = Field(None, gt=0)
+    max_usd: Optional[float] = Field(None, ge=0)
+    max_prompt_tokens: Optional[int] = Field(None, ge=1)
+    max_completion_tokens: Optional[int] = Field(None, ge=1)
     max_wall_clock_s: Optional[int] = Field(None, ge=1, le=7 * 24 * 3600)
     # Auto-concurrency: omit to use the /system/capacity recommendation.
     concurrency: Optional[int] = Field(None, ge=1, le=64)
@@ -283,7 +285,9 @@ class SetupSessionPatchIn(Strict):
     benchmark_family: Optional[str] = None
     trials_per_task: Optional[int] = Field(None, ge=1, le=50)
     verification_repeats: Optional[int] = Field(None, ge=1, le=10)
-    max_usd: Optional[float] = Field(None, gt=0)
+    max_usd: Optional[float] = Field(None, ge=0)
+    max_prompt_tokens: Optional[int] = Field(None, ge=1)
+    max_completion_tokens: Optional[int] = Field(None, ge=1)
     max_wall_clock_s: Optional[int] = Field(None, ge=1, le=7 * 24 * 3600)
     concurrency: Optional[int] = Field(None, ge=1, le=64)
     use_recommendation: bool = False
@@ -376,7 +380,7 @@ def _recommended_action(
     )
 
 
-def _run_public(context: AppContext, run: Run) -> dict[str, Any]:
+def _run_public(context: AppContext, run: Run, *, detail: bool = False) -> dict[str, Any]:
     data = run.to_dict()
     trials = context.store.list_trials(run.run_id)
     counts: dict[str, int] = {}
@@ -413,6 +417,23 @@ def _run_public(context: AppContext, run: Run) -> dict[str, Any]:
     prompt_tokens = sum(t.prompt_tokens for t in trials)
     completion_tokens = sum(t.completion_tokens for t in trials)
     budget = run.spec.budget
+    ledger = context.store.budget_ledger_summary(run.run_id)
+    settled, in_flight, uncertain = (ledger[key] for key in ("settled", "in_flight", "uncertain"))
+    if detail:
+        data["budget_ledger"] = {key: ledger[key] for key in ("settled", "in_flight", "uncertain", "blocked_reason")}
+    balances = (settled, in_flight, uncertain)
+    ledger_active = any(balance["requests"] for balance in balances)
+    preflight_cost = sum(row["known_u"] for row in ledger["requests"]
+                         if row["kind"] == "preflight" and row["status"] in {"SETTLED", "OVERRUN"}) / 1e9
+    model_cost = round(observed_cost + preflight_cost, 9)
+    model_cost_status = cost_status
+    if cost_status != CostStatus.KNOWN_FREE.value and (
+        in_flight["requests"] or uncertain["requests"] or settled["usd"] is None
+    ):
+        model_cost_status = CostStatus.UNKNOWN.value
+    reserved_usd = sum(balance["known_usd_subtotal"] for balance in balances) if ledger_active else observed_cost
+    reserved_prompt = sum(balance["prompt_tokens"] for balance in balances) if ledger_active else prompt_tokens
+    reserved_completion = sum(balance["completion_tokens"] for balance in balances) if ledger_active else completion_tokens
     data["totals"] = {
         "trials": len(trials),
         "passed": passed,
@@ -422,6 +443,8 @@ def _run_public(context: AppContext, run: Run) -> dict[str, Any]:
         "cost_usd": observed_cost,
         "cost_status": cost_status,
         "cost_display": display_cost(observed_cost, cost_status),
+        "model_spend_usd": model_cost,
+        "model_spend_status": model_cost_status,
         "usd_is_lower_bound": cost_status == CostStatus.UNKNOWN.value,
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
@@ -431,20 +454,21 @@ def _run_public(context: AppContext, run: Run) -> dict[str, Any]:
         "usage_known": unknown_usage_calls == 0,
         "budget": {
             "max_usd": budget.max_usd,
-            "spent_usd": observed_cost,
+            "spent_usd": model_cost,
             "remaining_usd": (
-                round(max(0.0, float(budget.max_usd) - observed_cost), 6)
+                round(max(0.0, float(budget.max_usd) - reserved_usd), 9)
                 if budget.max_usd is not None
                 else None
             ),
-            "usd_cap_enforceable": cost_status != CostStatus.UNKNOWN.value,
+            "usd_cap_enforceable": budget.max_usd is not None and not ledger["blocked_reason"]
+            and (ledger_active or cost_status != CostStatus.UNKNOWN.value),
             "max_prompt_tokens": budget.max_prompt_tokens,
             "prompt_tokens": prompt_tokens,
-            "remaining_prompt_tokens": max(0, int(budget.max_prompt_tokens) - prompt_tokens),
+            "remaining_prompt_tokens": max(0, int(budget.max_prompt_tokens) - reserved_prompt),
             "max_completion_tokens": budget.max_completion_tokens,
             "completion_tokens": completion_tokens,
             "remaining_completion_tokens": max(
-                0, int(budget.max_completion_tokens) - completion_tokens
+                0, int(budget.max_completion_tokens) - reserved_completion
             ),
             "token_caps_are_hard_limit": cost_status == CostStatus.UNKNOWN.value,
         },
@@ -1683,7 +1707,7 @@ def create_app(
 
     @app.get(f"{API}/runs/{{run_id}}")
     def get_run(run_id: str):
-        return _run_public(ctx, ctx.store.get_run(run_id))
+        return _run_public(ctx, ctx.store.get_run(run_id), detail=True)
 
     @app.get(f"{API}/runs/{{run_id}}/plan")
     def get_plan(run_id: str):

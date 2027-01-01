@@ -59,7 +59,13 @@ from benchy.onboarding.overlay import (
     write_overlay_file,
 )
 from benchy.onboarding.rules import benchmark_rules, harness_rules, rules_context
-from benchy.onboarding.scanner import Inventory, probe_base_image, propose_manifest
+from benchy.onboarding.scanner import (
+    Inventory,
+    documented_task_candidate,
+    headless_cli_candidate,
+    probe_base_image,
+    propose_manifest,
+)
 from benchy.states import AgentRunStatus
 
 
@@ -734,6 +740,14 @@ class OnboardingAgent:
             )
             if self.assistant is None:
                 return self._deterministic_outcome(baseline)
+            # A built-in model is optional when source evidence already proves
+            # a task CLI. Explicit external assistants retain their selection.
+            if (getattr(self.assistant, "kind", "") == "builtin" and self.gate_runner is not None
+                    and baseline.get("manifest")
+                    and documented_task_candidate(self.inventory, baseline["manifest"]) is not None):
+                outcome = self._deterministic_outcome(baseline)
+                if outcome.gate_outcome is not None and _gate_passed(outcome.gate_outcome):
+                    return outcome
             return self._assistant_run(baseline)
         except _GateRunnerFailure as exc:
             self._record("error", "gate_runner_failure", output={"reason": str(exc)}, status="error")
@@ -787,6 +801,50 @@ class OnboardingAgent:
                 status=AgentRunStatus.BLOCKED,
             )
         manifest = baseline["manifest"]
+        gates = None
+        repairs: list[dict[str, Any]] = []
+        documented = documented_task_candidate(self.inventory, manifest)
+        candidate = headless_cli_candidate(self.inventory, manifest)
+        if documented is not None and self.gate_runner is not None:
+            repair = {"action": "USE_DOCUMENTED_TASK_CLI",
+                      "before_manifest_id": manifest.get("manifest_id"),
+                      "after_manifest_id": documented.get("manifest_id")}
+            self._record("decision", "documented_task.repair", output=repair)
+            manifest = documented
+            gates = self._run_gates(manifest, attempt=len(self._gate_attempts))
+            repair["failing_after"] = _failure_pairs(_gate_failures(gates))
+            repairs.append(repair)
+        elif candidate is not None and self.gate_runner is not None:
+            attempt = len(self._gate_attempts)
+            gates = self._run_gates(manifest, attempt=attempt)
+            failures = _gate_failures(gates)
+            if _can_repair_headless_cli(gates):
+                # The scanner returns a fresh canonical manifest. Never change
+                # the source, verifier, or the original proposal in place.
+                repair = {
+                    "action": "REPLACE_HEADLESS_ENTRYPOINT",
+                    "before_manifest_id": manifest.get("manifest_id"),
+                    "after_manifest_id": candidate.get("manifest_id"),
+                    "failing_before": _failure_pairs(failures),
+                }
+                self._record("decision", "headless_cli.repair", output=repair)
+                manifest = candidate
+                gates = self._run_gates(manifest, attempt=attempt + 1)
+                repair["failing_after"] = _failure_pairs(_gate_failures(gates))
+                repairs.append(repair)
+        comparison = self._manifest_comparison(manifest, baseline)
+        comparison["fallback_used"] = bool(fallback_reason)
+        unresolved = list(baseline["unresolved"])
+        if repairs and gates is not None and _gate_passed(gates):
+            unresolved = [
+                item for item in unresolved
+                if item != "generic entrypoint guessed from package metadata; human review required"
+            ]
+        rationale = baseline["rationale"]
+        if repairs:
+            rationale += (" A source-checked documented task CLI was submitted to the gates."
+                          if documented is not None else
+                          " A documented headless CLI was applied after the initial gate failure.")
         self._record(
             "proposal",
             "manifest.propose",
@@ -801,18 +859,11 @@ class OnboardingAgent:
             "manifest": manifest,
             "inventory": baseline.get("inventory"),
             "confidence": baseline["confidence"],
-            "unresolved": baseline["unresolved"],
-            "rationale": baseline["rationale"],
+            "unresolved": unresolved,
+            "rationale": rationale,
             "assistant": assistant,
             "rules": rules,
-            "comparison": {
-                "fallback_used": bool(fallback_reason),
-                "same_as_baseline": True,
-                "diff_count": 0,
-                "changed_fields": [],
-                "assistant_confidence": None,
-                "baseline_confidence": float(baseline["confidence"]),
-            },
+            "comparison": comparison,
         }
         proposal_obj = Proposal(
             proposal_id=new_id("prop"),
@@ -821,19 +872,20 @@ class OnboardingAgent:
             payload=payload,
             confidence=float(baseline["confidence"]),
             evidence=list(self._evidence),
-            unresolved=list(baseline["unresolved"]),
+            unresolved=unresolved,
             idempotency_key=sha256_json(payload)[:24],
         )
         self._report = {
-            "status": "proposed",
+            "status": "gates_failed" if gates is not None and not _gate_passed(gates) else "proposed",
             "confidence": baseline["confidence"],
-            "unresolved": baseline["unresolved"],
-            "rationale": baseline["rationale"],
+            "unresolved": unresolved,
+            "rationale": rationale,
             "inventory": baseline.get("inventory"),
             "assistant": assistant,
             "rules": rules,
             "comparison": payload["comparison"],
             "gate_attempts": self._gate_attempts,
+            "deterministic_repairs": repairs,
         }
         self._record("decision", "report.finish", output={"status": "proposed", "proposer": "deterministic-scanner"})
         return AgentOutcome(
@@ -841,6 +893,7 @@ class OnboardingAgent:
             steps=self.steps,
             proposal=proposal_obj,
             report=self._report,
+            gate_outcome=gates,
         )
 
     # -- assistant path ---------------------------------------------------
@@ -1215,6 +1268,17 @@ class OnboardingAgent:
             "- Pin installs to an exact version or the checked-in source commit; never latest/main.",
             "",
         ]
+        if self.inventory.documented_module_examples:
+            lines.extend(
+                [
+                    "HEADLESS COMMAND EVIDENCE",
+                    "- Check inventory.documented_module_examples for a task-running module.",
+                    "- When the package console script is interactive, prefer a documented task",
+                    "  module. Use its declared task and workspace options with Benchy placeholders.",
+                    "- Configure the module to use the Benchy gateway for each model request.",
+                    "",
+                ]
+            )
         if self.spec.overlay_root is not None:
             lines.extend(
                 [
@@ -1904,6 +1968,53 @@ def _gate_failures(gate_outcome: Any) -> list[dict[str, Any]]:
                 }
             )
     return failures
+
+
+def _can_repair_headless_cli(gate_outcome: Any) -> bool:
+    """Allow one CLI correction only for a demonstrated setup symptom.
+
+    Installation, isolation, reproducibility and cleanup must already pass.
+    A missing transcript may be a downstream consequence of the invocation.
+    Task failures without invocation/artifact evidence remain untouched.
+    """
+    if _gate_passed(gate_outcome):
+        return False
+    failures = _gate_failures(gate_outcome)
+    if not failures or any(item["status"] != "fail" for item in failures):
+        return False
+    by_gate = {item["gate"]: item for item in failures}
+    if not set(by_gate) <= {"headless_boot", "one_task", "gateway_transcript"}:
+        return False
+    if "headless_boot" in by_gate:
+        boot = by_gate["headless_boot"]
+        if not re.search(
+            r"no such file or directory|command not found|cannot find module|permission denied",
+            f"{boot['detail']}\n{boot['log']}", re.IGNORECASE,
+        ):
+            return False
+    if "one_task" in by_gate:
+        task = by_gate["one_task"]
+        detail = f"{task['detail']}\n{task['log']}"
+        if re.search(
+            r"invalid api key|unauthorized|forbidden|rate limit|quota exceeded|"
+            r"connection refused|temporary failure in name resolution|could not resolve host",
+            detail, re.IGNORECASE,
+        ):
+            return False
+        if not re.search(
+            r"artifact:[^\n]*(?:exists=False|content_matches=False)|"
+            r"unrecognized arguments|no such option|usage:|command not found|"
+            r"no such file or directory",
+            detail, re.IGNORECASE,
+        ):
+            return False
+    elif "headless_boot" not in by_gate:
+        return False
+    if "gateway_transcript" in by_gate:
+        gateway = by_gate["gateway_transcript"]
+        if not re.search(r"\b0 model call\(s\)|\bcalls=0\b", gateway["detail"], re.IGNORECASE):
+            return False
+    return True
 
 
 def _dig(payload: Any, path: str) -> Any:

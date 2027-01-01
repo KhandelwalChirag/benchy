@@ -68,7 +68,7 @@ _BUDGET_EVIDENCE = (
     "floor_timeout_s",
 )
 
-# §2.2's ten rows, in order. R01–R03 and R06–R09 are signatures; R04/R05/R06 and
+# §2.2's rows, in order. R01–R03 and R06–R09 are signatures; R04/R05/R06 and
 # R10 additionally require facts the budget or the detail must carry, checked by
 # ``_matches`` so the row stays data.
 RULES: tuple[Rule, ...] = (
@@ -107,6 +107,15 @@ RULES: tuple[Rule, ...] = (
         ),
         action=OVERLAY_WRITE,
         reason="headless_entrypoint_unusable",
+        evidence_keys=("gate", "detail", "match"),
+    ),
+    Rule(
+        rule_id="R11",
+        bucket=SETUP_FIXABLE,
+        gates=("one_task",),
+        pattern=r"(?m)^[^\n]*: error: unrecognized arguments:",
+        action=OVERLAY_WRITE,
+        reason="headless_cli_arguments_rejected_before_model_call",
         evidence_keys=("gate", "detail", "match"),
     ),
     Rule(
@@ -270,6 +279,31 @@ def _matches(rule: Rule, gate_name: str, text: str, budget: Mapping[str, Any] | 
         return False
     if re.search(rule.pattern, text, re.IGNORECASE) is None:
         return False
+    if rule.rule_id == "R11":
+        # Require the gate's own smoke summary and an argparse error in its
+        # output. Missing artifacts alone must never authorize a setup repair.
+        summary, separator, output = text.partition("\noutput:\n")
+        if not text.startswith("harness family:") or not separator:
+            return False
+        if not re.search(r"(?m)^exit: 2\r?$", summary):
+            return False
+        if not re.search(r"(?m)^model calls: 0\r?$", summary):
+            return False
+        if not re.search(r"(?m)^gateway: calls=0 errors=0\b", summary):
+            return False
+        if not re.search(rule.pattern, output, re.IGNORECASE):
+            return False
+        if re.search(
+            r"invalid api key|unauthorized|forbidden|rate limit|quota exceeded|"
+            r"connection refused|temporary failure in name resolution|could not resolve host",
+            text, re.IGNORECASE,
+        ):
+            return False
+        # Structural instructions remain non-repairable even when the CLI
+        # also rejected its arguments.
+        structural = next(r for r in RULES if r.rule_id == "R10")
+        if re.search(structural.pattern, text, re.IGNORECASE):
+            return False
     return _budget_predicate(rule.rule_id, budget)
 
 
@@ -339,13 +373,26 @@ def classify_failures(
     repairable, but the returned classification is still a table lookup — the
     caller never guesses a bucket for the gate that had no match.
     """
+    failures = list(failures or ())
     unknown: Classification | None = None
-    for failure in failures or ():
+    for failure in failures:
         gate_name = str(failure.get("gate") or failure.get("name") or "")
         detail = str(failure.get("detail") or "")
         log = str(failure.get("log") or "")
         text = "\n".join(part for part in (detail, log) if part)
         classified = classify(gate_name, text, budget=budget)
+        if classified.rule_id == "R11":
+            # The gateway gate must independently confirm zero calls, and no
+            # other failing gate may be hidden by this setup classification.
+            gates = [str(f.get("gate") or f.get("name") or "") for f in failures]
+            gateway = next((f for f, name in zip(failures, gates)
+                            if name == "gateway_transcript"), None)
+            if (sorted(gates) != ["gateway_transcript", "one_task"]
+                or gateway is None
+                or not re.fullmatch(r"0 model call\(s\) observed by the per-trial gateway",
+                                    str(gateway.get("detail") or ""), re.IGNORECASE)
+                or any(str(f.get("status") or "fail") != "fail" for f in failures)):
+                continue
         if classified.bucket != UNCLASSIFIED:
             return classified
         unknown = unknown or classified
@@ -369,6 +416,11 @@ def decide(
 ) -> RepairDecision:
     """§3.3's stop point: exactly one of success/stop/exhausted, in order."""
     classified = classify_failures(failures, budget=budget)
+    if classified.rule_id == "R11" and attempt != 0:
+        return RepairDecision(
+            Classification(UNCLASSIFIED, "", "unclassified_signature", NONE, classified.evidence),
+            "UNCLASSIFIED_SIGNATURE", True,
+        )
     if classified.bucket == UNCLASSIFIED:
         return RepairDecision(classified, "UNCLASSIFIED_SIGNATURE", True)
     if classified.bucket != SETUP_FIXABLE:

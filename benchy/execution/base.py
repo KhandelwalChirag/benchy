@@ -9,11 +9,13 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from benchy.hashing import hash_tree
+from benchy.execution.source_copy import copy_source_tree
 from benchy.kernel.core.hashing import DEFAULT_EXCLUDES, sha256_file
 
 # The harness tree is addressable with one path on both drivers: Docker has it
@@ -193,22 +195,18 @@ def apply_fsdiff(root: Path, patch: str) -> list[str]:
 
 
 def write_harness(source: Path, destination: Path, subdir: str = ".") -> None:
+    # Resolve and validate the source before replacing an existing harness.
+    origin = (source / (subdir or ".")).resolve()
+    if not origin.is_dir() or not origin.is_relative_to(source.resolve()):
+        raise SandboxError(f"harness subdirectory not found or outside source: {origin}")
+    if origin.is_relative_to(destination.resolve()) or destination.resolve().is_relative_to(origin):
+        raise SandboxError("harness source and destination must be separate trees")
     if destination.exists():
         shutil.rmtree(destination)
-    destination.mkdir(parents=True, exist_ok=True)
-    origin = source / subdir if subdir not in ("", ".") else source
-    if not origin.exists():
-        raise SandboxError(f"harness subdirectory not found: {origin}")
-    ignore = shutil.ignore_patterns(
-        ".git", "__pycache__", "*.pyc", ".venv", "node_modules",
-        ".env", ".env.*", "*.pem", "*.key", "id_rsa*", ".aws", ".ssh",
-    )
-    for child in origin.iterdir():
-        target = destination / child.name
-        if child.is_dir():
-            shutil.copytree(child, target, ignore=ignore)
-        else:
-            shutil.copy2(child, target)
+    try:
+        copy_source_tree(source, destination, subdir)
+    except (ValueError, OSError) as exc:
+        raise SandboxError(f"cannot stage harness source: {exc}") from exc
 
 
 class LocalGroup:
@@ -266,6 +264,8 @@ class LocalGroup:
         self._install_python_shim()
         self._baseline: dict[str, str] = {}
         self._destroyed = False
+        self._process_lock = threading.Lock()
+        self._processes: set[Any] = set()
         self._stats = GroupStats()
         self._logs: list[str] = []
         self._snapshot_taken = False
@@ -373,17 +373,20 @@ class LocalGroup:
         limited_cmd = "; ".join(limits + [cmd])
 
         try:
-            proc = subprocess.Popen(
-                ["/bin/bash", "-lc", limited_cmd],
-                cwd=str(workdir),
-                env=merged,
-                stdin=subprocess.DEVNULL if stdin_closed else None,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-                start_new_session=True,
-            )
+            with self._process_lock:
+                self._assert_alive()
+                proc = subprocess.Popen(
+                    ["/bin/bash", "-lc", limited_cmd],
+                    cwd=str(workdir),
+                    env=merged,
+                    stdin=subprocess.DEVNULL if stdin_closed else None,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                    start_new_session=True,
+                )
+                self._processes.add(proc)
         except OSError as exc:
             raise SandboxError(f"failed to start command: {exc}") from exc
 
@@ -431,6 +434,8 @@ class LocalGroup:
                 proc.kill()
             proc.wait(timeout=10)
         reader_thread.join(timeout=5)
+        with self._process_lock:
+            self._processes.discard(proc)
         duration = time.time() - started
         text = "".join(output)
         self._stats.exit_code = int(proc.returncode or 0)
@@ -518,9 +523,15 @@ class LocalGroup:
             raise SandboxDestroyed(f"sandbox group already destroyed: {self.group_id}")
 
     def destroy(self) -> None:
-        if self._destroyed:
-            return
-        self._destroyed = True
+        with self._process_lock:
+            if self._destroyed:
+                return
+            self._destroyed = True
+            for proc in self._processes:
+                try:
+                    os.killpg(proc.pid, 9)
+                except ProcessLookupError:
+                    pass
         try:
             shutil.rmtree(self.root, ignore_errors=True)
         except OSError:

@@ -28,6 +28,7 @@ def test_ci_wires_docker_browser_install_upgrade_perf_and_a11y():
         "tests/test_docker_integration.py",
         "browser-e2e:",
         "playwright install --with-deps chromium",
+        'BENCHY_REQUIRE_BROWSER: "1"',
         "tests/launch/test_browser_e2e.py",
         "install-matrix:",
         "scripts/launch/install_matrix.sh",

@@ -24,11 +24,15 @@ import urllib.request
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, TYPE_CHECKING
 
 from benchy.costing import CostStatus, observed_cost_status, price_status
 from benchy.domain import ModelRef
 from benchy.hashing import canonical_json, sha256_text
+from benchy.budget import BudgetDenied
+
+if TYPE_CHECKING:
+    from benchy.budget import BudgetLedger
 
 _HOP_BY_HOP = {
     "connection",
@@ -85,18 +89,25 @@ def usage_from_sse(payload: bytes) -> Optional[dict[str, int]]:
             continue
         if isinstance(chunk, dict) and isinstance(chunk.get("usage"), dict):
             usage = chunk["usage"]
-    if usage is None:
+    return _complete_usage(usage)
+
+
+def _complete_usage(usage: Any) -> Optional[dict[str, int]]:
+    if not isinstance(usage, dict):
         return None
-    counts: list[int] = []
-    for key in ("prompt_tokens", "completion_tokens"):
-        value = usage.get(key)
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            # A usage object that omits one of the two counts is not partial
-            # truth: coercing the missing side to 0 would record and price a
-            # measured zero for a number the upstream never reported.
-            return None
-        counts.append(value)
-    return {"prompt_tokens": counts[0], "completion_tokens": counts[1]}
+    counts = {key: usage.get(key) for key in ("prompt_tokens", "completion_tokens")}
+    if any(type(value) is not int or value < 0 for value in counts.values()):
+        return None
+    return counts
+
+
+def response_usage(payload: bytes) -> Optional[dict[str, int]]:
+    """Return only complete provider usage, including streamed responses."""
+    try:
+        value = json.loads(payload)
+    except (ValueError, UnicodeDecodeError):
+        return usage_from_sse(payload)
+    return _complete_usage(value.get("usage")) if isinstance(value, dict) else None
 
 
 def _free_port() -> int:
@@ -125,6 +136,7 @@ class GatewayConfig:
     bind_host: str = "127.0.0.1"
     timeout_s: float = 600.0
     on_call: Optional[Callable[[dict[str, Any]], None]] = None
+    budget_ledger: Optional[BudgetLedger] = None
 
 
 @dataclass
@@ -209,6 +221,7 @@ class Gateway:
         self.config = config
         self.stats = GatewayStats()
         self._lock = threading.RLock()
+        self._forward_lock = threading.Lock()
         self._server: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
         self.port: Optional[int] = None
@@ -281,7 +294,11 @@ class Gateway:
                     f"{self.config.max_completion_tokens})",
                     0,
                 )
-            if self.config.max_usd is not None and self.stats.cost_usd >= self.config.max_usd:
+            if (
+                self.config.max_usd is not None
+                and self.config.model.cost_status != CostStatus.KNOWN_FREE.value
+                and self.stats.cost_usd >= self.config.max_usd
+            ):
                 return (
                     False,
                     f"USD cap reached ({self.stats.cost_usd:.4f} >= {self.config.max_usd:.4f})",
@@ -349,26 +366,51 @@ class Gateway:
         self, method: str, path: str, headers: dict[str, str], body: bytes
     ) -> tuple[int, dict[str, str], bytes, dict[str, Any], bool]:
         """Return (status, headers, body, parsed_request, streamed)."""
+        # Keep admission and accounting atomic for requests sharing a trial
+        # gateway. Requests on other trial gateways remain concurrent.
+        with self._forward_lock:
+            return self._forward(method, path, headers, body)
+
+    def _forward(
+        self, method: str, path: str, headers: dict[str, str], body: bytes
+    ) -> tuple[int, dict[str, str], bytes, dict[str, Any], bool]:
         try:
             request_body = json.loads(body.decode("utf-8")) if body else {}
         except (json.JSONDecodeError, UnicodeDecodeError):
+            request_body = {}
+        if not isinstance(request_body, dict):
             request_body = {}
 
         usage_option_injected = False
         client_stream_options: Any = None
 
-        if path.rstrip("/").endswith("/chat/completions"):
-            allowed, reason, remaining = self._budget_check(request_body)
+        chat_path = path.split("?", 1)[0].rstrip("/")
+        is_chat = chat_path in {"/v1/chat/completions", "/chat/completions"}
+        if self.config.budget_ledger is not None and (method != "POST" or not is_chat):
+            return self._budget_response("only chat completions are supported by the run budget", request_body)
+        if self.config.max_usd == 0 and not is_chat:
+            return self._budget_response("a zero-dollar budget requires the frozen chat model", request_body)
+        if is_chat:
+            mutated = request_body.get("model") != self.config.model.model_id
+            request_body["model"] = self.config.model.model_id
+            allowed, reason, remaining = (
+                (True, "", 0) if self.config.budget_ledger is not None
+                else self._budget_check(request_body)
+            )
             if not allowed:
                 return self._budget_response(reason, request_body)
 
-            mutated = False
             # Clamp the completion budget without altering provider semantics:
             # the client's own max_tokens is a request, the cap is policy. When
             # the client sends none, inject the per-call ceiling (or what is
             # left of the run budget, if smaller) — never the whole run budget,
             # which providers reject as an impossible output request.
-            max_tokens = request_body.get("max_tokens")
+            token_key = "max_completion_tokens" if "max_completion_tokens" in request_body else "max_tokens"
+            if self.config.budget_ledger is not None and all(
+                key in request_body for key in ("max_tokens", "max_completion_tokens")
+            ):
+                return self._budget_response("specify only one output token limit", request_body)
+            max_tokens = request_body.get(token_key)
             per_call_cap = int(self.config.max_tokens_per_call or 0)
             limit = per_call_cap or remaining
             if remaining and per_call_cap:
@@ -376,7 +418,7 @@ class Gateway:
             if limit and (
                 not isinstance(max_tokens, int) or max_tokens <= 0 or max_tokens > limit
             ):
-                request_body["max_tokens"] = limit
+                request_body[token_key] = limit
                 mutated = True
 
             # Streaming responses only carry token accounting when the request
@@ -402,14 +444,36 @@ class Gateway:
             if mutated:
                 body = json.dumps(request_body).encode("utf-8")
 
+        reservation = None
+        if self.config.budget_ledger is not None:
+            requested = request_body.get(token_key)
+            ceiling = int(self.config.max_tokens_per_call or 32768)
+            if type(requested) is int and requested > 0:
+                ceiling = min(ceiling, requested)
+            try:
+                reservation, ceiling = self.config.budget_ledger.reserve(
+                    self.config.model, request_body, ceiling,
+                )
+            except BudgetDenied as exc:
+                return self._budget_response(str(exc), request_body)
+            request_body[token_key] = ceiling
+            body = json.dumps(request_body).encode("utf-8")
+
         url = self.target_url(path)
         request = self._upstream_request(method, url, headers, body)
 
         started = time.time()
         streamed = bool(request_body.get("stream"))
-        status, resp_headers, payload = self._send(request)
+        try:
+            status, resp_headers, payload = self._send(request)
+        except Exception:
+            if reservation is not None:
+                self.config.budget_ledger.settle(reservation, None)
+            raise
+        if reservation is not None:
+            self.config.budget_ledger.settle(reservation, response_usage(payload))
         if (
-            usage_option_injected
+            reservation is None and usage_option_injected
             and status == 400
             and b"stream_options" in payload
         ):
@@ -477,28 +541,25 @@ class Gateway:
     ) -> CallRecord:
         prompt_tokens = 0
         completion_tokens = 0
-        usage_known = True
         response_json: dict[str, Any] = {}
         try:
             response_json = json.loads(response_payload.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError):
             response_json = {}
-        usage = response_json.get("usage") if isinstance(response_json, dict) else None
-        if not isinstance(usage, dict) and streamed:
+        usage = _complete_usage(response_json.get("usage")) if isinstance(response_json, dict) else None
+        if usage is None and streamed:
             # SSE body: the final data chunk carries provider usage when the
             # upstream honoured ``stream_options.include_usage``.
             usage = usage_from_sse(response_payload)
-        if isinstance(usage, dict):
-            prompt_tokens = int(usage.get("prompt_tokens") or 0)
-            completion_tokens = int(usage.get("completion_tokens") or 0)
-        elif streamed:
-            # No usage at all in a streamed response: token counts are unknown.
-            # Never estimate a completion count from SSE framing, and never
-            # price an unknown as a known zero.
-            prompt_tokens = 0
-            completion_tokens = 0
-            usage_known = False
-        else:
+        # A local budget rejection never reaches the provider. Otherwise an
+        # incomplete usage response is unknown, even with a known tariff.
+        usage_known = usage is not None or bool(budget_reason)
+        if usage is not None:
+            prompt_tokens = usage["prompt_tokens"]
+            completion_tokens = usage["completion_tokens"]
+        elif not budget_reason and not streamed:
+            # Keep token estimates for admission while marking them as unknown
+            # usage in the ledger and report.
             prompt_tokens = estimate_prompt_tokens(
                 request_body.get("messages") or request_body.get("prompt") or ""
             )

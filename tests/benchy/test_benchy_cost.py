@@ -116,7 +116,7 @@ def test_known_free_per_task_row_is_not_rendered_as_unknown(context, run_factory
 
 
 def test_unknown_price_run_is_unknown_never_dollar_zero(context, run_factory, api_client):
-    run = run_factory(models=["mystery-model"], tasks=["write-greeting"])
+    run = run_factory(models=["mystery-model"], tasks=["write-greeting"], budget={"max_usd": None})
     context.worker.drain(timeout_s=60)
     report = _refresh(context, run.run_id)
     cost = report["cost"]
@@ -272,6 +272,7 @@ def test_mixed_known_and_unknown_calls_report_unknown_total(context, run_factory
     run = run_factory(
         models=["fixture-model", "mystery-model"],
         tasks=["write-greeting"],
+        budget={"max_usd": None},
     )
     context.worker.drain(timeout_s=60)
     report = _refresh(context, run.run_id)
@@ -295,7 +296,7 @@ def test_unknown_price_calls_still_count_tokens_and_hit_token_caps(context, run_
     run = run_factory(
         models=["mystery-model"],
         tasks=["write-greeting"],
-        budget={"max_usd": 5.0, "max_prompt_tokens": 200, "max_completion_tokens": 10},
+        budget={"max_usd": None, "max_prompt_tokens": 200, "max_completion_tokens": 10},
         metadata={"inject": {"token_cap": True}},
     )
     context.worker.drain(timeout_s=60)

@@ -8,6 +8,7 @@ the repository.
 from __future__ import annotations
 
 import json
+import copy
 import re
 import shlex
 from dataclasses import dataclass, field
@@ -15,6 +16,9 @@ from pathlib import Path
 from typing import Any
 
 from benchy.hashing import sha256_json, sha256_text
+from benchy.onboarding.cli_discovery import (
+    discover_documented_module_examples, discover_documented_task_cli, discover_headless_cli,
+)
 from benchy.onboarding.overlay import overlay_files, overlay_metadata
 
 TEXT_SUFFIXES = {
@@ -113,6 +117,8 @@ class Inventory:
     version_declared_by: str = ""
     entrypoints: list[str] = field(default_factory=list)
     scripts: dict[str, str] = field(default_factory=dict)
+    cli_candidates: list[dict[str, Any]] = field(default_factory=list)
+    documented_module_examples: list[dict[str, Any]] = field(default_factory=list)
     headless_flags: list[str] = field(default_factory=list)
     env_names: list[str] = field(default_factory=list)
     test_commands: list[str] = field(default_factory=list)
@@ -139,6 +145,8 @@ class Inventory:
             "version_declared_by": self.version_declared_by,
             "entrypoints": list(self.entrypoints),
             "scripts": dict(self.scripts),
+            "cli_candidates": list(self.cli_candidates),
+            "documented_module_examples": list(self.documented_module_examples),
             "headless_flags": list(self.headless_flags),
             "env_names": list(self.env_names),
             "test_commands": list(self.test_commands),
@@ -552,6 +560,8 @@ def scan(root: str | Path, *, repo_url: str = "") -> Inventory:
         version_declared_by=version.declared_by,
         entrypoints=entrypoints,
         scripts=scripts,
+        cli_candidates=discover_headless_cli(root_path),
+        documented_module_examples=discover_documented_module_examples(root_path),
         headless_flags=headless_flags,
         env_names=env_names,
         test_commands=test_commands,
@@ -567,6 +577,107 @@ def source_dict(
     *, repo_url: str, commit: str, subdir: str = ".", license: str = ""
 ) -> dict[str, str]:
     return {"repo_url": repo_url, "commit": commit, "subdir": subdir, "license": license}
+
+
+def headless_cli_candidate(inventory: Inventory, manifest: dict[str, Any]) -> dict[str, Any] | None:
+    """Refine a generic manifest using a statically proven single-task CLI.
+
+    The caller must run the normal gates again. This helper never executes code
+    or treats a candidate as a successful measurement.
+    """
+    if inventory.harness_family != "generic" or len(inventory.cli_candidates) != 1:
+        return None
+    cli = inventory.cli_candidates[0]
+    script = cli["script"]
+    candidate = copy.deepcopy(manifest)
+    optional_flags = "".join(
+        f" {flag}" for flag in ("--no-skill-evolution", "--quiet") if flag in cli["flags"]
+    )
+    candidate["entrypoint"].update({
+        "command_template": (
+            f"{script} --workspace {{workdir}} --once {{instruction}} "
+            "--provider chat --model {model} --base-url {base_url} "
+            "--mode auto --max-steps {max_steps} --json --env-file /dev/null "
+            "--skills-dir /tmp/benchy-skills" + optional_flags
+        ),
+        "workdir": "/workspace",
+        "shell": True,
+        "timeout_s": 120,
+        "env": {
+            "OPENAI_API_KEY": "{api_key}",
+            "OPENAI_API_BASE": "{base_url}",
+            "BENCHY_MODEL": "{model}",
+            **cli["env"],
+        },
+    })
+    candidate["health"] = {
+        "version_command": f"{script} --version" if "--version" in cli["flags"] else "",
+        "smoke_command": f"{script} --help",
+    }
+    candidate["headless"] = {
+        "stdin": "closed",
+        "tty": False,
+        "non_interactive_flags": ["--once", "--mode", "auto", "--json"],
+        "exit_after_run": True,
+    }
+    candidate["capabilities"].update({"max_steps": 6, "timeout_s": 120})
+    candidate["metadata"]["headless_cli"] = {
+        "source": cli["source"],
+        "target": cli["target"],
+        "script": script,
+        "flags": cli["flags"],
+    }
+    if candidate == manifest:
+        return None
+    # A repaired draft is a new semantic identity and must go through gates.
+    candidate.pop("manifest_id", None)
+    candidate.pop("content_hash", None)
+    candidate.pop("frozen_at", None)
+    candidate["status"] = "draft"
+    candidate["capabilities"].pop("budget", None)
+    from benchy.harness_budget import stamp_budget
+    from benchy.kernel.contracts.harness import HarnessManifest
+
+    return HarnessManifest.from_dict(stamp_budget(candidate)).to_dict()
+
+
+def documented_task_candidate(inventory: Inventory, manifest: dict[str, Any]) -> dict[str, Any] | None:
+    """Construct a gated candidate from one source-checked documented task CLI."""
+    if inventory.harness_family != "generic" or inventory.family_conflict:
+        return None
+    cli = discover_documented_task_cli(Path(inventory.root))
+    if not cli or "python" not in inventory.ecosystems:
+        return None
+    module = cli["module"]  # Restricted to Python identifiers by static discovery.
+    command = (f"python -m {module} --provider openai --model {{model}} "
+               "--workspace {workdir} --task {instruction}")
+    if "--timeout" in cli["optional"]:
+        command += " --timeout 60"
+    if "--max-tool-iterations" in cli["optional"]:
+        command += " --max-tool-iterations {max_steps}"
+    candidate = copy.deepcopy(manifest)
+    candidate["entrypoint"].update({
+        "command_template": command, "workdir": "/workspace", "shell": True,
+        "timeout_s": 120,
+        "env": {"OPENAI_API_KEY": "{api_key}", "OPENAI_BASE_URL": "{base_url}",
+                "BENCHY_MODEL": "{model}"},
+    })
+    candidate["model_contract"]["base_url_env"] = "OPENAI_BASE_URL"
+    candidate["health"] = {"version_command": f"python -m {module} --help",
+                           "smoke_command": f"python -m {module} --help"}
+    candidate["headless"] = {"stdin": "closed", "tty": False, "exit_after_run": True,
+                             "non_interactive_flags": ["--provider", "openai", "--task", "--workspace"]}
+    candidate["capabilities"].update({"max_steps": 6, "timeout_s": 120})
+    candidate["metadata"]["documented_task_cli"] = cli
+    candidate.pop("manifest_id", None)
+    candidate.pop("content_hash", None)
+    candidate.pop("frozen_at", None)
+    candidate["status"] = "draft"
+    candidate["capabilities"].pop("budget", None)
+    from benchy.harness_budget import stamp_budget
+    from benchy.kernel.contracts.harness import HarnessManifest
+
+    return HarnessManifest.from_dict(stamp_budget(candidate)).to_dict()
 
 
 def _usable_version(version: str) -> bool:
@@ -834,6 +945,10 @@ def propose_manifest(
         }
     else:
         script = next(iter(inventory.scripts), "")
+        if not script and "python" in inventory.ecosystems:
+            task_cli = discover_documented_task_cli(Path(inventory.root))
+            if task_cli:
+                script = f"python -m {task_cli['module']}"
         if script:
             entrypoint["command_template"] = f"{script} {{instruction}}"
             entrypoint["workdir"] = "/opt/benchy-harness"

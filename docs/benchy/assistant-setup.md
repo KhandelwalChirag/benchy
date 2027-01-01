@@ -32,8 +32,21 @@ inventory + benchmark rules + harness rules
 
 ## 1. Selection
 
-The default is the deterministic scanner. No assistant is configured and no
-network call is made unless an operator asks for one.
+The default is the deterministic scanner, which makes no model calls for
+setup. For supported Python console scripts, it can read a single-task CLI
+contract from the package metadata and parser declarations without executing
+the checkout during discovery. If the initial gates show a matching invocation
+failure, Benchy applies the discovered command and runs the full gate suite
+once more. Both attempts are recorded in the onboarding trace. The handoff
+freezes the corrected manifest only after the second attempt passes.
+
+For an assistant-driven setup, the inventory also includes documented Python
+task modules found in bounded README code blocks. Each item records the module,
+source location, and declared option names. Example argument values are omitted.
+The repair classifier permits one retry for a confirmed initial CLI argument
+rejection before any smoke gateway call, when the only other failure is the
+independent zero-call gateway check. The repaired proposal still goes through
+all nine gates.
 
 | Seam | Value |
 |---|---|
@@ -43,6 +56,7 @@ network call is made unless an operator asks for one.
 | environment | `BENCHY_SETUP_ASSISTANT_COMMAND`, `BENCHY_SETUP_ASSISTANT_MODEL`, `BENCHY_SETUP_ASSISTANT_HOME` |
 | environment | `BENCHY_SETUP_ASSISTANT_VERSION`, `BENCHY_SETUP_ASSISTANT_VERSION_COMMAND` |
 | environment | `BENCHY_SETUP_BASE_URL`, `BENCHY_SETUP_MODEL`, `BENCHY_SETUP_API_KEY_REF`, `BENCHY_SETUP_API_KEY` |
+| NVIDIA NIM environment | `BENCHY_SETUP_NIM_REASONING_BUDGET` optionally limits built-in setup reasoning on NVIDIA's official API endpoint. A value such as `1024` leaves room for the JSON proposal within the existing completion limit. |
 | Python | `OnboardingService.start_scan(..., assistant=..., assistant_options={...})` |
 | hints | `{"assistant": "codex", "assistant_command": "...", "harness_family": "aider", "benchmark_family": "swe-bench"}` |
 | tests | pass any object with a compatible `propose()`/`describe()` (see `FakeAssistant`) |

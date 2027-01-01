@@ -272,7 +272,7 @@ def test_local_suite_rejects_mixed_verifier_modes(context, tmp_path):
         )
 
 
-def test_handoff_evaluate_accepts_and_forwards_family(monkeypatch, capsys):
+def test_handoff_evaluate_forwards_family_and_run_budget(monkeypatch, capsys):
     captured: dict = {}
 
     class FakeHandoff:
@@ -281,6 +281,7 @@ def test_handoff_evaluate_accepts_and_forwards_family(monkeypatch, capsys):
             return {
                 "run": {"run_id": "run_x", "status": "COMPLETED", "totals": {}},
                 "harness": {"manifest_id": "harn_x", "status": "frozen"},
+                "verify": "OK",
             }
 
     class FakeContext:
@@ -301,6 +302,14 @@ def test_handoff_evaluate_accepts_and_forwards_family(monkeypatch, capsys):
             "fixture-model",
             "--family",
             "swe-bench",
+            "--max-usd",
+            "0.01",
+            "--max-prompt-tokens",
+            "18000",
+            "--max-completion-tokens",
+            "3500",
+            "--max-seconds",
+            "300",
             "--json",
         ]
     )
@@ -309,6 +318,12 @@ def test_handoff_evaluate_accepts_and_forwards_family(monkeypatch, capsys):
     assert code == 0
     assert args.family == "swe-bench"
     assert captured["benchmark_family"] == "swe-bench"
+    assert captured["budget"] == {
+        "max_usd": 0.01,
+        "max_prompt_tokens": 18000,
+        "max_completion_tokens": 3500,
+        "max_wall_clock_s": 300,
+    }
 
 
 def test_capabilities_carry_temperature_and_tool_allowlist():

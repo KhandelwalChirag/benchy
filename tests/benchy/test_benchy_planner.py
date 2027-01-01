@@ -41,7 +41,7 @@ def test_unknown_price_is_a_warning_not_zero(context, frozen_harness, builtins):
     plan = context.runs.plan(run.run_id)
     assert plan.estimated_cost_usd is None
     assert any("unknown price" in w for w in plan.warnings)
-    assert plan.budget_ok
+    assert not plan.budget_ok
 
 
 def test_over_budget_plan_is_refused(context, frozen_harness, builtins):

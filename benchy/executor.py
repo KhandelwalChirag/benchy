@@ -59,7 +59,9 @@ from benchy.execution.harness_image import HarnessImageError
 from benchy.fake_model import FakeModel
 from benchy.gateway import Gateway, GatewayConfig
 from benchy.harness_budget import bound_for_manifest, setup_budget_evidence
-from benchy.hashing import canonical_json, sha256_json, sha256_text
+from benchy.budget import BudgetLedger
+from benchy.lease_watch import watch_lease
+from benchy.hashing import canonical_json, hash_tree, sha256_json, sha256_text
 from benchy.observability import (
     SPAN_GATEWAY,
     SPAN_SANDBOX_CREATE,
@@ -159,7 +161,7 @@ class TrialExecutor:
         self.verifier = verifier
         self.fake_model = fake_model
         self.checkpoints = CheckpointManager(store, artifacts)
-        self._fences: dict[Any, int] = {}
+        self._fences: dict[tuple[str, int], int] = {}
         self._trace_ids: dict[str, str] = {}
         self._active_groups: dict[str, Any] = {}
         self._active_claims: dict[str, Claim] = {}
@@ -174,13 +176,12 @@ class TrialExecutor:
             self._release(claim)
             return None
         if run.status is RunStatus.CANCELLED:
-            self._finish_cancelled(claim, "run was cancelled")
+            self._release(claim)
             return self.store.get_trial(trial.trial_id)
         # Fence per (trial, attempt): a preempted attempt unwinds while the
         # requeued attempt runs. A trial-id-only fence would let the stale
         # attempt write with the new attempt's fence.
         self._fences[(trial.trial_id, int(trial.attempts or 0))] = lease.fence
-        self._fences[trial.trial_id] = lease.fence
         started = time.time()
         attrs = benchy_attributes(
             run_id=trial.run_id,
@@ -200,7 +201,13 @@ class TrialExecutor:
             except Exception:
                 pass
             try:
-                result = self._execute(claim, run)
+                with watch_lease(
+                    lambda: self._lease_valid(claim),
+                    lambda: self._active_groups.get(trial.trial_id)
+                    if self._active_claims.get(trial.trial_id) is claim else None,
+                    lambda group: self._safe_destroy(claim, group),
+                ):
+                    result = self._execute(claim, run)
                 return result
             except StaleWorker:
                 try:
@@ -210,7 +217,10 @@ class TrialExecutor:
                 self._safe_destroy(claim)
                 return None
             except Exception as exc:  # noqa: BLE001 - a trial must not kill the worker
-                result = self._handle_unexpected(claim, run, exc)
+                try:
+                    result = self._handle_unexpected(claim, run, exc)
+                except StaleWorker:
+                    return None
                 try:
                     span.set_attribute("benchy.failure_class", FailureClass.INFRA_SANDBOX.value)
                 except Exception:
@@ -293,11 +303,11 @@ class TrialExecutor:
                 return arm.model
         raise BenchyError(f"model {trial.model_id} is not an arm of this run")
 
-    def _remaining_budget(self, run: Run, exclude_trial: str | None = None) -> dict[str, Any]:
+    def _remaining_budget(self, run: Run) -> dict[str, Any]:
         trials = self.store.list_trials(run.run_id)
-        spent = sum(t.cost_usd for t in trials if t.trial_id != exclude_trial)
-        prompt = sum(t.prompt_tokens for t in trials if t.trial_id != exclude_trial)
-        completion = sum(t.completion_tokens for t in trials if t.trial_id != exclude_trial)
+        spent = sum(t.cost_usd for t in trials)
+        prompt = sum(t.prompt_tokens for t in trials)
+        completion = sum(t.completion_tokens for t in trials)
         budget = run.spec.budget
         return {
             "max_usd": None if budget.max_usd is None else max(0.0, budget.max_usd - spent),
@@ -330,6 +340,13 @@ class TrialExecutor:
         model = self._model(run, trial)
         secrets = self.store.task_secrets(trial.benchmark_version_id, trial.task_id)
         source = self.store.get_source(manifest.source_id) if manifest.source_id else None
+        if source is not None:
+            source_path = Path(source.local_path)
+            if not source.local_path or not source_path.is_dir() or hash_tree(source_path) != source.tree_hash:
+                return self._dead(
+                    claim, FailureClass.INFRA_ENV,
+                    "recorded harness source is missing or differs from its gated snapshot", retry=False,
+                )
         timeout = self._trial_timeout(run, task, manifest)
         timeout_payload = timeout.to_dict()
         verification = dict(trial.verification or {})
@@ -374,6 +391,8 @@ class TrialExecutor:
         staging.mkdir(parents=True, exist_ok=True)
         started = time.time()
         try:
+            if self.settings.runtime == "auto" and not self.groups.isolated:
+                raise InfraFailure(FailureClass.INFRA_SANDBOX, "Docker is unavailable for this isolated trial", retryable=True)
             resources = dict(task.resources)
             resources["timeout_s"] = timeout.effective_s
             recipe_id = sha256_json(
@@ -586,6 +605,7 @@ class TrialExecutor:
                     manifest_hash=manifest.content_hash,
                     flaky_sequence=flaky,
                     timeout_s=int(task.verification.get("timeout_s") or 300),
+                    lease_valid=lambda: self._lease_valid(claim),
                 )
                 verifier_span.set_attribute(
                     "benchy.verifier.verdict",
@@ -1172,6 +1192,11 @@ class TrialExecutor:
     def _start_gateway(
         self, run: Run, trial: Trial, model: ModelRef, manifest: HarnessRecord
     ) -> Gateway:
+        remaining = self._remaining_budget(run)
+        if remaining["max_prompt_tokens"] == 0:
+            raise BudgetStop("run prompt-token cap reached")
+        if remaining["max_completion_tokens"] == 0:
+            raise BudgetStop("run completion-token cap reached")
         if model.provider == "benchy-fake":
             if self.fake_model is None:
                 raise InfraFailure(FailureClass.INFRA_MODEL, "fixture model server is not running", retryable=True)
@@ -1184,14 +1209,6 @@ class TrialExecutor:
                 raise InfraFailure(FailureClass.INFRA_MODEL, f"model {model.model_id} has no base URL", retryable=False)
         log_dir = self.settings.run_dir(trial.run_id) / "trials" / trial.trial_id
         log_dir.mkdir(parents=True, exist_ok=True)
-        remaining = self._remaining_budget(run, exclude_trial=trial.trial_id)
-        if trial.prompt_tokens or trial.completion_tokens:
-            remaining["max_prompt_tokens"] = max(
-                0, run.spec.budget.max_prompt_tokens - trial.prompt_tokens
-            )
-            remaining["max_completion_tokens"] = max(
-                0, run.spec.budget.max_completion_tokens - trial.completion_tokens
-            )
         bind, advertise = self.groups.gateway_bind()
         gateway = Gateway(
             GatewayConfig(
@@ -1208,6 +1225,10 @@ class TrialExecutor:
                 advertise_host=advertise,
                 bind_host=bind,
                 on_call=lambda call: self._on_gateway_call(run, trial, call),
+                budget_ledger=BudgetLedger(
+                    self.store, run.run_id, trial.trial_id,
+                    self._fence_for(trial.trial_id, trial.attempts),
+                ),
             )
         )
         gateway.start()
@@ -1879,8 +1900,7 @@ class TrialExecutor:
             payload={"reason": reason},
             status=ActionStatus.SUCCEEDED,
         )
-        if run.status in {RunStatus.RUNNING, RunStatus.QUEUED}:
-            self.store.set_run_status(run.run_id, RunStatus.PAUSED)
+        if self.store.pause_run_for_budget(run.run_id):
             self.store.append_event(
                 run.run_id,
                 "run.paused",
@@ -1969,14 +1989,16 @@ class TrialExecutor:
 
     def _set(self, trial: Trial, state: TrialState, event_kind: str, data: dict[str, Any]) -> None:
         current = self.store.get_trial(trial.trial_id)
-        fence = current_state = current.state
+        fence_value = self._fence_for(trial.trial_id, trial.attempts)
+        current_state = current.state
+        if current_state in {TrialState.DEAD, TrialState.VERDICT} and current_state is not state:
+            raise StaleWorker(f"terminal trial {trial.trial_id}")
         if current_state is not state:
             ensure_trial(current_state, state)
         # The fence is carried through the lease on the claim; callers pass it
         # by updating via _lease_fence. It is attached in _execute's claim.
         trial.state = state
         trial.updated_at = time.time()
-        fence_value = self._fence_for(trial.trial_id, trial.attempts)
         ok = self.store.set_trial_state(
             trial.trial_id,
             state,
@@ -2005,16 +2027,15 @@ class TrialExecutor:
             actor={"type": "system", "id": "executor"},
         )
 
-    def _fence_for(self, trial_id: str, attempt: int | None = None) -> Optional[int]:
-        if attempt is not None:
-            known = self._fences.get((trial_id, int(attempt)))
-            if known is not None:
-                return known
-        known = self._fences.get(trial_id)
-        if known is not None:
-            return known
-        lease = self.store.active_lease(trial_id)
-        return lease.fence if lease else None
+    def _lease_valid(self, claim: Claim) -> bool:
+        lease = self.store.active_lease(claim.trial.trial_id)
+        return bool(lease and lease.lease_id == claim.lease.lease_id and lease.fence == claim.lease.fence)
+
+    def _fence_for(self, trial_id: str, attempt: int) -> int:
+        known = self._fences.get((trial_id, attempt))
+        if known is None:
+            raise StaleWorker(f"no owned fence for trial {trial_id}, attempt {attempt}")
+        return known
 
     def _event(self, trial: Trial, kind: str, data: dict[str, Any]) -> None:
         self.store.append_event(

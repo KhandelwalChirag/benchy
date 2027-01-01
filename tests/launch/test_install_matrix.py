@@ -242,6 +242,33 @@ def _env_for(tmp_path: Path, bin_dir: Path, **extra: str) -> dict[str, str]:
     return env
 
 
+def test_pipx_installer_uses_its_installed_entry_point_with_a_stale_path(tmp_path: Path):
+    bin_dir = _stub_bin(tmp_path, {
+        "python3": _python_stub("3.12.5"),
+        "git": "exit 0",
+        "benchy": "echo stale-benchy-ran; exit 1",
+        "pipx": '''case "${1:-}" in
+  environment)
+    case "$3" in
+      PIPX_BIN_DIR) printf '%s\\n' "$TEST_PIPX_BIN" ;;
+      PIPX_DEFAULT_PYTHON) command -v python3 ;;
+    esac ;;
+  install)
+    mkdir -p "$TEST_PIPX_BIN"
+    printf '%s\\n' '#!/bin/sh' 'echo "new-benchy:$1"' > "$TEST_PIPX_BIN/benchy"
+    chmod +x "$TEST_PIPX_BIN/benchy" ;;
+esac''',
+    })
+    target_bin = tmp_path / "pipx bin"
+    result = _run(["bash", str(INSTALL)], env=_env_for(
+        tmp_path, bin_dir, TEST_PIPX_BIN=str(target_bin), BENCHY_INSTALL_DRY_RUN="0",
+    ))
+    assert result.returncode == 0, result.stderr
+    assert "new-benchy:doctor" in result.stdout
+    assert "new-benchy:dashboard" in result.stdout
+    assert "stale-benchy-ran" not in result.stdout
+
+
 def test_install_refuses_a_host_python_below_the_stated_floor(tmp_path: Path):
     """A 3.10 `python3` with no uv/pipx is refused, not silently stepped over."""
     bin_dir = _stub_bin(tmp_path, {"python3": _python_stub("3.10.12"), "git": "exit 0"})

@@ -26,6 +26,7 @@ next operator can see what was actually observed.
 from __future__ import annotations
 
 import json
+import copy
 import socket
 import time
 import urllib.error
@@ -167,6 +168,34 @@ class UrllibTransport:
             first_byte_s=first_byte_s,
             elapsed_s=time.perf_counter() - started,
         )
+
+
+class BudgetedTransport:
+    """Charge every preflight POST to the same durable budget as trials."""
+
+    def __init__(self, inner: Transport, ledger: Any, model: ModelRef):
+        self.inner, self.ledger, self.model = inner, ledger, model
+
+    def request(self, method: str, url: str, **kwargs: Any) -> TransportResponse:
+        if method == "GET":
+            return self.inner.request(method, url, **kwargs)
+        from benchy.budget import BudgetDenied
+        from benchy.gateway import response_usage
+
+        if method != "POST" or not url.rstrip("/").endswith("/chat/completions"):
+            raise BudgetDenied("only chat completions are supported by the run budget")
+        body = json.loads(kwargs.get("body") or b"{}")
+        limit = int(body.get("max_tokens") or LATENCY_MAX_TOKENS)
+        request_id, limit = self.ledger.reserve(self.model, body, limit)
+        body["max_tokens"] = limit
+        kwargs["body"] = json.dumps(body).encode("utf-8")
+        try:
+            response = self.inner.request(method, url, **kwargs)
+        except Exception:
+            self.ledger.settle(request_id, None)
+            raise
+        self.ledger.settle(request_id, response_usage(response.body))
+        return response
 
 
 @dataclass
@@ -439,6 +468,7 @@ class ModelPreflight:
         task_count: int = 0,
         full_run: Optional[bool] = None,
         persist: bool = True,
+        budget_ledger: Any = None,
     ) -> PreflightResult:
         if isinstance(model, str):
             if self.store is None:
@@ -456,7 +486,11 @@ class ModelPreflight:
                 model, pricing, task_count=task_count, full_run=full_run
             )
         else:
-            result = self._live_result(
+            probe = self
+            if budget_ledger is not None:
+                probe = copy.copy(self)
+                probe.transport = BudgetedTransport(self.transport, budget_ledger, model)
+            result = probe._live_result(
                 model, pricing, task_count=task_count, full_run=full_run
             )
         if persist:

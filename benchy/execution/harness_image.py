@@ -31,17 +31,19 @@ from __future__ import annotations
 import base64
 import re
 import shlex
-import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from benchy.execution.base import SandboxError, write_harness
+from benchy.execution.source_copy import copy_source_tree
 from benchy.hashing import sha256_json
 
 IMAGE_SCHEMA = 1
 HARNESS_IMAGE_PREFIX = "benchy-harness"
+SOURCE_COPY_POLICY_LABEL = "benchy.source-copy-policy"
+SOURCE_COPY_POLICY_VERSION = "2"
 DEFAULT_HARNESS_BUILD_TIMEOUT_S = 1800
 
 _PACKAGE_BY_FAMILY = {
@@ -843,7 +845,7 @@ def prepare_harness_image(
                 # permits a destination-restricted COPY.
                 source_context = overlay_root / "context"
                 if source_context.is_dir():
-                    shutil.copytree(source_context, context / "context" / "overlay")
+                    copy_source_tree(source_context, context / "context" / "overlay")
             try:
                 build(plan, context)
             except HarnessImageError:
@@ -1112,6 +1114,12 @@ def docker_image_exists(tag: str) -> bool:
     if not tag:
         return False
     try:
+        if tag.startswith(f"{HARNESS_IMAGE_PREFIX}-"):
+            # Keep recipe identity stable while refusing cached images built
+            # before the recursive credential filter covered the build context.
+            label_format = '{{index .Config.Labels "' + SOURCE_COPY_POLICY_LABEL + '"}}'
+            result = _docker("image", "inspect", "--format", label_format, tag, timeout=30)
+            return result.returncode == 0 and result.stdout.strip() == SOURCE_COPY_POLICY_VERSION
         return _docker("image", "inspect", tag, timeout=30).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
@@ -1169,6 +1177,8 @@ def build_docker_harness_image(
         "benchy.managed=true",
         "--label",
         "benchy.harness-image=true",
+        "--label",
+        f"{SOURCE_COPY_POLICY_LABEL}={SOURCE_COPY_POLICY_VERSION}",
         "-f",
         str(context / "Dockerfile"),
         str(context),

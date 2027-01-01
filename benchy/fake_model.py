@@ -140,7 +140,9 @@ class FakeModel:
                     name = (call.get("function") or {}).get("name")
                     if name:
                         called_tools.add(str(name))
-        mini_loop = is_mini or ("bash" in called_tools and "write" not in called_tools)
+        mini_loop = is_mini or (
+            "bash" in called_tools and not {"write", "write_file"} & called_tools
+        )
         model = body.get("model") or "fixture-model"
         message: dict[str, Any]
         finish = "stop"
@@ -177,23 +179,25 @@ class FakeModel:
                 else:
                     message = {"role": "assistant", "content": "smoke complete"}
                     kind = "tool-result"
-            elif "write" in tool_names:
+            elif {"write", "write_file"} & tool_names:
+                tool_name = "write" if "write" in tool_names else "write_file"
+                path_argument = "filePath" if tool_name == "write" else "path"
                 message = {
                     "role": "assistant",
                     "content": None,
                     "tool_calls": [
                         _tool_call(
                             f"call_fake_{len(self.calls) + 1}",
-                            "write",
+                            tool_name,
                             {
-                                "filePath": f"/workspace/{artifact}",
+                                path_argument: f"/workspace/{artifact}",
                                 "content": artifact_content,
                             },
                         )
                     ],
                 }
                 finish = "tool_calls"
-                kind = "write-tool"
+                kind = "write-tool" if tool_name == "write" else "write-file-tool"
             elif "bash" in tool_names:
                 command = (
                     f"mkdir -p /workspace && printf %b "

@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import subprocess
+import tempfile
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -30,6 +30,9 @@ from benchy.onboarding.assistant import (
 from benchy.onboarding.classify import decide
 from benchy.onboarding.gates import GateOutcome, HarnessGateRunner
 from benchy.onboarding.scanner import detect_license, scan
+from benchy.onboarding.source_git import (
+    git_args, git_env, local_commit, materialize_commit, remote_commit, validate_https_url,
+)
 from benchy.states import AgentRunStatus, ManifestStatus
 from benchy.store import Store
 
@@ -161,85 +164,62 @@ class OnboardingService:
             except Exception:
                 pass
 
-        phase("resolving", f"resolving {repo_url} at {commit or 'HEAD'}")
+        # Validate before any progress event or persisted source can contain the URL.
+        if repo_url.startswith("https://"):
+            validate_https_url(repo_url)
+        elif not repo_url.startswith(("fixture://", "file://", "/", "./", "../", "~/")):
+            raise PolicyError("only HTTPS repository URLs or fixture/local paths are supported")
+        if repo_url.startswith("file://") and not repo_url.startswith("file:///"):
+            raise ValidationError("file repository URL must contain an absolute local path")
+        if repo_url.startswith("fixture://"):
+            from benchy.benchmarks import FIXTURE_NAME
+
+            if repo_url != f"fixture://{FIXTURE_NAME}":
+                raise ValidationError("unknown fixture repository")
+        phase("resolving", "resolving repository")
+        local: Optional[Path] = None
         if repo_url.startswith("fixture://"):
             from benchy.benchmarks import fixture_source
 
-            source = fixture_source(self.settings, project_id)
-            source.subdir = subdir or "."
-            return self.store.save_source(source)
-
-        local: Optional[Path] = None
-        if repo_url.startswith("file://"):
+            fixture = fixture_source(self.settings, project_id)
+            local = Path(fixture.local_path)
+            commit = commit or fixture.commit
+        elif repo_url.startswith("file://"):
             local = Path(repo_url[len("file://") :]).expanduser()
-        elif repo_url.startswith(("/", "./", "../")):
+        elif repo_url.startswith(("/", "./", "../", "~/")):
             local = Path(repo_url).expanduser()
         if local is not None:
             if not local.exists():
                 raise ValidationError(f"local repository does not exist: {local}")
-            resolved_commit = self._resolve_local_commit(local, commit)
-            tree = hash_tree(local)
-            source = SourceRepo(
-                source_id=new_id("src"),
-                project_id=project_id,
-                repo_url=repo_url,
-                commit=resolved_commit,
-                subdir=subdir or ".",
-                license=detect_license(local),
-                tree_hash=tree,
-                local_path=str(local.resolve()),
-            )
-            return self.store.save_source(source)
-
-        if not re.match(r"^https://", repo_url):
-            raise PolicyError("only HTTPS repository URLs or fixture/local paths are supported")
-        phase("resolving", f"resolving {repo_url} at {commit or 'HEAD'}")
-        resolved = self._resolve_remote_commit(repo_url, commit)
-        cache_key = sha256_json({"url": repo_url, "commit": resolved})[:20]
-        destination = self.settings.repos_dir / cache_key
-        if destination.exists():
-            phase("cloning", f"checking out cached clone at {resolved}")
+            resolved = local_commit(local, commit)
         else:
-            phase("cloning", f"cloning {repo_url} at {resolved}")
-        if not destination.exists():
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            proc = subprocess.run(
-                ["git", "clone", "--quiet", repo_url, str(destination)],
-                capture_output=True,
-                text=True,
-                timeout=600,
-                check=False,
-            )
-            if proc.returncode != 0:
-                raise ValidationError(
-                    f"repository clone failed: {proc.stderr.strip()[-1000:]}",
-                    fields={"repo_url": "unreachable or private"},
-                )
-        checkout = subprocess.run(
-            ["git", "checkout", "--quiet", "--detach", resolved],
-            cwd=destination,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-        if checkout.returncode != 0:
-            raise ValidationError(
-                f"commit {resolved} is not present in the repository: {checkout.stderr[-500:]}",
-                fields={"commit": "not found"},
-            )
-        head = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=destination,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if head.returncode != 0 or head.stdout.strip() != resolved:
-            raise ValidationError(
-                "the clone did not resolve to the requested commit",
-                fields={"commit": resolved},
-            )
+            resolved = remote_commit(repo_url, commit)
+
+        # Each resolution creates an independent tree from Git objects. Neither
+        # a dirty user checkout nor a previously modified cache can affect it.
+        self.settings.repos_dir.mkdir(parents=True, exist_ok=True)
+        parent = Path(tempfile.mkdtemp(prefix="source-", dir=self.settings.repos_dir))
+        destination = parent / "tree"
+        try:
+            phase("cloning", f"materializing commit {resolved}")
+            if local is not None:
+                materialize_commit(local.resolve(), resolved, destination)
+            else:
+                with tempfile.TemporaryDirectory(prefix="git-", dir=self.settings.repos_dir) as tmp:
+                    clone = Path(tmp) / "repo"
+                    try:
+                        proc = subprocess.run(
+                            git_args("clone", "--quiet", "--no-checkout", "--", repo_url, str(clone)),
+                            cwd=Path("/"), env=git_env(), capture_output=True, timeout=600, check=False,
+                        )
+                    except (OSError, subprocess.TimeoutExpired) as exc:
+                        raise ValidationError("repository clone failed or timed out") from exc
+                    if proc.returncode:
+                        raise ValidationError("repository clone failed", fields={"repo_url": "unreachable or private"})
+                    materialize_commit(clone, resolved, destination)
+        except Exception:
+            shutil.rmtree(parent)
+            raise
         source = SourceRepo(
             source_id=new_id("src"),
             project_id=project_id,
@@ -251,51 +231,6 @@ class OnboardingService:
             local_path=str(destination),
         )
         return self.store.save_source(source)
-
-    def _resolve_local_commit(self, path: Path, commit: str) -> str:
-        if commit and re.fullmatch(r"[0-9a-f]{40}", commit):
-            proc = subprocess.run(
-                ["git", "cat-file", "-e", f"{commit}^{{commit}}"],
-                cwd=path,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if proc.returncode != 0:
-                raise ValidationError(f"commit {commit} not found in local repository")
-            return commit
-        proc = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=path, capture_output=True, text=True, check=False
-        )
-        if proc.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}", proc.stdout.strip()):
-            raise ValidationError("local repository must be a git checkout with a 40-hex HEAD")
-        return proc.stdout.strip()
-
-    def _resolve_remote_commit(self, repo_url: str, commit: str) -> str:
-        ref = ""
-        if commit:
-            if re.fullmatch(r"[0-9a-f]{40}", commit):
-                return commit
-            ref = f"refs/heads/{commit}"
-        proc = subprocess.run(
-            ["git", "ls-remote", repo_url] + ([ref] if ref else ["HEAD"]),
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-        if proc.returncode != 0:
-            raise ValidationError(
-                f"could not reach repository: {proc.stderr.strip()[-500:]}",
-                fields={"repo_url": "unreachable"},
-            )
-        for line in proc.stdout.splitlines():
-            sha, _, name = line.partition("\t")
-            if re.fullmatch(r"[0-9a-f]{40}", sha):
-                return sha
-        raise ValidationError(
-            f"commit/branch not found: {commit or 'HEAD'}", fields={"commit": "not found"}
-        )
 
     # -- scan / gates -----------------------------------------------------
 
@@ -313,6 +248,8 @@ class OnboardingService:
         source_path = Path(source.local_path)
         if not source_path.exists():
             raise ValidationError(f"source checkout is missing: {source_path}")
+        if not source.tree_hash or hash_tree(source_path) != source.tree_hash:
+            raise ValidationError("source tree no longer matches its recorded hash")
         scan_root = source_path / source.subdir if source.subdir not in {"", "."} else source_path
         if not scan_root.exists():
             raise ValidationError(f"source subdirectory does not exist: {scan_root}")
@@ -358,18 +295,17 @@ class OnboardingService:
         try:
             if probe_repo.exists():
                 shutil.rmtree(probe_repo)
-            shutil.copytree(
-                scan_root,
-                probe_repo,
-                ignore=shutil.ignore_patterns(
-                    ".git", "__pycache__", "*.pyc", "node_modules", ".venv", "venv",
-                    ".env", ".env.*", "*.pem", "*.key", "id_rsa*", ".aws",
-                ),
-            )
+            from benchy.execution.source_copy import copy_source_tree
+
+            try:
+                copy_source_tree(source_path, probe_repo, source.subdir or ".")
+            except (ValueError, OSError) as exc:
+                raise ValidationError("could not safely stage source for onboarding") from exc
             inventory = scan(probe_repo, repo_url=source.repo_url)
-            gate_runner = None
-            if setup_assistant is not None:
-                gate_runner = lambda manifest: self._run_gates(source, manifest)  # noqa: E731
+            # Deterministic CLI repairs also need the full gate runner. The
+            # agent only invokes it for a proven candidate, otherwise the
+            # service retains the ordinary single gate run below.
+            gate_runner = lambda manifest: self._run_gates(source, manifest)  # noqa: E731
             agent = OnboardingAgent(
                 inventory=inventory,
                 source={

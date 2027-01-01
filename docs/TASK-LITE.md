@@ -12,8 +12,7 @@ a file the agent has to *derive* from them:
 
 All three use `python:3.12-slim`, `workdir: /workspace`, no network, 1 CPU /
 512 MB, `verification.mode: "artifact"` with `python verify.py`, and one gold
-artifact. Nothing in `benchy/benchmarks.py` changes: the suite is registered
-from its directory with `register_local_suite`.
+artifact. The suite is registered from its directory with `register_local_suite`.
 
 ## Why these and not the greeting fixture
 
@@ -55,8 +54,19 @@ artifact passes the verifier on all three repeats, and the untouched (empty)
 workspace fails. A failed task is dropped or fixed as a new card — the verifier
 is never weakened to make health green.
 
-`register_local_suite` keys the `bmkv_` row on path + version, so editing a task
-without bumping `suite.json` `version` rewrites the previous row in place.
+`register_local_suite` keys the `bmkv_` row on path and the registration version.
+For a manifest with `schema_version`, registration validates the canonical
+count and exclusion evidence before saving. A changed versioned suite requires
+a new registration version. Legacy unversioned task directories retain their
+existing registration behavior.
+
+Versioned suite exclusions retain their class, reason, and evidence digest.
+Registration stores the original evidence bytes in the content-addressed store.
+Run bundles include those bytes as `upstream-suite-evidence` artifacts and
+verify their hashes offline. Reports show upstream suite counts separately from
+attempted, scored, and excluded trials. Upstream exclusions never create trials.
+Evidence files must remain inside the suite directory and may not contain
+configured credentials. Each file is limited to 8 MiB.
 
 ## Provenance
 

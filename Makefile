@@ -54,6 +54,7 @@ lint:
 launch-gate:
 		$(PYTEST) tests/launch/test_install_matrix.py \
 		tests/launch/test_ci_contract.py \
+		tests/launch/test_composite_action.py \
 		tests/launch/test_upgrade_v2_state.py \
 		tests/launch/test_performance_smoke.py \
 		tests/launch/test_accessibility_smoke.py -q

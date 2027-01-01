@@ -189,6 +189,8 @@ export interface SetupSessionIn {
   trials_per_task?: number;
   verification_repeats?: number;
   max_usd?: number | null;
+  max_prompt_tokens?: number | null;
+  max_completion_tokens?: number | null;
   max_wall_clock_s?: number | null;
   concurrency?: number | null;
   auto_start?: boolean;

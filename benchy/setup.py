@@ -596,11 +596,11 @@ class SetupService:
 
         selected_version_ids = [item["benchmark_version_id"] for item, _ in benchmarks]
         task_ids = _dedupe([row["task_id"] for row in selected_tasks])
-        budget_body: dict[str, Any] = {}
-        if payload.get("max_usd") is not None:
-            budget_body["max_usd"] = float(payload["max_usd"])
-        if payload.get("max_wall_clock_s") is not None:
-            budget_body["max_wall_clock_s"] = int(payload["max_wall_clock_s"])
+        budget_body = {
+            field: payload[field]
+            for field in ("max_usd", "max_wall_clock_s", "max_prompt_tokens", "max_completion_tokens")
+            if payload.get(field) is not None
+        }
         budget = Budget.from_dict(budget_body).to_dict()
         explicit_concurrency = self._explicit_concurrency(payload)
         resolution = resolve_concurrency(
@@ -631,6 +631,8 @@ class SetupService:
             "trials_per_task": int(payload.get("trials_per_task") or 1),
             "verification_repeats": int(payload.get("verification_repeats") or 2),
             "max_usd": budget["max_usd"],
+            "max_prompt_tokens": budget["max_prompt_tokens"],
+            "max_completion_tokens": budget["max_completion_tokens"],
             "max_wall_clock_s": budget["max_wall_clock_s"],
             "auto_start": bool(payload.get("auto_start")),
             "concurrency": explicit_concurrency,
@@ -695,6 +697,8 @@ class SetupService:
             "trials_per_task": request.get("trials_per_task", 1),
             "verification_repeats": request.get("verification_repeats", 2),
             "max_usd": request.get("max_usd"),
+            "max_prompt_tokens": request.get("max_prompt_tokens"),
+            "max_completion_tokens": request.get("max_completion_tokens"),
             "max_wall_clock_s": request.get("max_wall_clock_s"),
             "auto_start": False,
         }
@@ -1537,6 +1541,10 @@ class SetupService:
                 "SSH repository URLs are not supported; use https:// or a local path",
                 fields={"repo_url": "ssh is not allowed"},
             )
+        if repo_url.startswith("https://"):
+            from benchy.onboarding.source_git import validate_https_url
+
+            validate_https_url(repo_url)
         if not (
             repo_url.startswith("fixture://")
             or repo_url.startswith("https://")
@@ -1547,12 +1555,14 @@ class SetupService:
                 "repo_url must be https://, fixture://, file://, or an absolute/relative local path",
                 fields={"repo_url": "unsupported source form"},
             )
-        if repo_url.startswith("fixture://") and not repo_url[len("fixture://") :].strip():
-            raise ValidationError(
-                "fixture repo_url must name a fixture, e.g. fixture://demo-harness",
-                fields={"repo_url": "missing fixture name"},
-            )
+        if repo_url.startswith("fixture://"):
+            from benchy.benchmarks import FIXTURE_NAME
+
+            if repo_url != f"fixture://{FIXTURE_NAME}":
+                raise ValidationError("unknown fixture repository", fields={"repo_url": "unknown fixture"})
         if repo_url.startswith("file://"):
+            if not repo_url.startswith("file:///"):
+                raise ValidationError("file repository URL must contain an absolute local path")
             path = Path(repo_url[len("file://") :]).expanduser()
             if not path.exists():
                 raise ValidationError(
@@ -1778,7 +1788,12 @@ class SetupService:
                 "base_url must start with http://, https://, or fake://",
                 fields={"base_url": "unsupported scheme"},
             )
-        from benchy.provider_check import validate_base_url, validate_model_id, validate_raw_key
+        from benchy.provider_check import (
+            _canonical_base_url,
+            validate_base_url,
+            validate_model_id,
+            validate_raw_key,
+        )
 
         try:
             base_url = validate_base_url(base_url, provider=provider)
@@ -1788,8 +1803,13 @@ class SetupService:
         except ValidationError as exc:
             raise ValidationError(exc.detail, fields=exc.fields) from exc
 
+        same_destination = (
+            existing is not None
+            and existing.provider == provider
+            and _canonical_base_url(existing.base_url) == _canonical_base_url(base_url)
+        )
         key_ref = ""
-        if existing is not None and existing.provider == provider:
+        if same_destination:
             key_ref = existing.api_key_ref
         if api_key_env:
             key_ref = f"env://{api_key_env}"
@@ -1801,7 +1821,7 @@ class SetupService:
 
         endpoint_pricing: dict[str, Any] = {}
         model_pricing: dict[str, Any] = {}
-        if existing is not None and existing.provider == provider:
+        if same_destination:
             try:
                 endpoint_obj = self.store.get_endpoint(existing.endpoint_id)
                 endpoint_pricing = dict(endpoint_obj.pricing)
@@ -1904,11 +1924,38 @@ class SetupService:
                 harness = candidate
         if harness is None:
             request = record["request"]
+            model = record["selection"]["model"]
+            assistant = str(request.get("assistant_harness") or "builtin")
+            if request.get("max_usd") == 0:
+                if model.get("cost_status") != "KNOWN_FREE":
+                    raise ValidationError("a zero USD budget requires a known-free model")
+                if assistant != "builtin":
+                    raise ValidationError("a zero USD budget requires built-in setup so its model price can be verified")
+            assistant_options = None
+            if assistant == "builtin":
+                if model["provider"] == "benchy-fake" or model["base_url"].startswith("fake://"):
+                    assistant = "deterministic"
+                else:
+                    assistant_options = {
+                        "base_url": model["base_url"], "model": model["model_id"],
+                        "api_key_ref": model.get("api_key_ref", ""),
+                        "input_per_1m": model.get("input_per_1m", 0.0),
+                        "output_per_1m": model.get("output_per_1m", 0.0),
+                    }
             agent_run, harness = self.context.onboarding.start_scan(
                 source_id=source.source_id,
                 benchmark_family=str(request.get("benchmark_family") or "terminal-bench"),
-                assistant=str(request.get("assistant_harness") or "builtin"),
+                assistant=assistant,
+                assistant_options=assistant_options,
             )
+            fallback = any(step.name == "assistant.fallback" for step in agent_run.steps)
+            failure = next((str(step.output.get("status") or "") for step in reversed(agent_run.steps)
+                            if step.kind == "assistant" and step.output.get("status") != "ok"), "")
+            if fallback:
+                record["selection"]["assistant_diagnostic"] = {
+                    "fallback": True,
+                    "status": failure if failure in {"invalid_output", "unavailable", "timeout", "error"} else "rejected",
+                }
             return harness, agent_run.agent_run_id, self._gates(harness)
         return harness, record.get("agent_run_id", ""), self._gates(harness)
 
@@ -2335,6 +2382,8 @@ class SetupService:
             "verification_repeats": int(request.get("verification_repeats") or 2),
             "budget": {
                 "max_usd": request.get("max_usd"),
+                "max_prompt_tokens": request.get("max_prompt_tokens"),
+                "max_completion_tokens": request.get("max_completion_tokens"),
                 "max_wall_clock_s": request.get("max_wall_clock_s"),
             },
             "concurrency": concurrency_payload,
@@ -2350,6 +2399,7 @@ class SetupService:
                 "selection_hint": "",
             },
             "assistant_availability": assistant_availability,
+            "assistant_diagnostic": selection.get("assistant_diagnostic"),
             "warnings": warnings,
             "progress": self._progress(record, run, job),
             "job": job_public,

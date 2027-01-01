@@ -16,6 +16,8 @@ from typing import Any, Mapping, Optional
 from benchy import build_info
 from benchy.artifacts import ArtifactStore, trial_artifact_name
 from benchy.config import Settings
+from benchy.costing import CostStatus
+from benchy.budget import BudgetLedger
 from benchy.filelock import exclusive_file_lock
 from benchy.domain import (
     Action,
@@ -352,9 +354,10 @@ class RunService:
                 continue
             seen.add(key)
             try:
-                result = self.preflight.probe(
-                    arm.model, task_count=task_count, full_run=full_run
-                )
+                options = {"task_count": task_count, "full_run": full_run}
+                if isinstance(self.preflight, ModelPreflight) and arm.model.provider != "benchy-fake":
+                    options["budget_ledger"] = BudgetLedger(self.store, run.run_id)
+                result = self.preflight.probe(arm.model, **options)
             except Exception as exc:  # noqa: BLE001 - a probe bug must not be a pass
                 # Resolution/config errors are honest failures: do not start on
                 # a model we could not even probe.
@@ -382,6 +385,7 @@ class RunService:
         recovery["preflight"] = [result.to_dict() for result in results]
         recovery["preflight_warnings"] = warnings
         recovery["preflight_required"] = full_run
+        recovery["budget_ledger"] = self.store.budget_ledger_summary(run.run_id)
         self.store.set_run_recovery(run.run_id, recovery)
         self.store.append_event(
             run.run_id,
@@ -470,9 +474,21 @@ class RunService:
             return run
         if run.status not in {RunStatus.DRAFT, RunStatus.PLANNED}:
             raise Conflict(f"run is {run.status.value}; it cannot start")
+        if self.settings.runtime == "auto" and not self.groups.isolated:
+            raise ValidationError("Docker is unavailable. Start Docker or explicitly select process mode for trusted local work.")
         self.ensure_single_build()
         plan = run.plan or self.plan(run_id)
         run = self.store.get_run(run_id)
+        if run.spec.budget.max_usd == 0 and any(
+            arm.model.cost_status != CostStatus.KNOWN_FREE.value for arm in run.spec.arms
+        ):
+            raise ValidationError("a zero USD budget requires every model to be known free")
+        if run.spec.budget.max_usd is not None and any(
+            arm.model.cost_status == CostStatus.UNKNOWN.value for arm in run.spec.arms
+        ):
+            raise ValidationError(
+                "a finite USD budget requires known model prices; set max_usd to null for token-only mode"
+            )
         if not plan.budget_ok:
             raise ValidationError(
                 "the plan is over budget; adjust the budget or task matrix",
@@ -592,7 +608,10 @@ class RunService:
         )
         return self.store.get_run(run_id)
 
-    def _exclusion_evidence(self, trial: Trial, reason: str, failure_class: FailureClass) -> Trial:
+    def _exclusion_evidence(
+        self, trial: Trial, reason: str, failure_class: FailureClass, *,
+        leaf: str = "exclusion.json",
+    ) -> Trial:
         artifact = self.artifacts.put_run_json(
             self.store,
             trial.run_id,
@@ -604,7 +623,7 @@ class RunService:
                 "failure_class": failure_class.value,
                 "recorded_at": now(),
             },
-            trial_artifact_name(trial.trial_id, trial.attempts or 1, "exclusion.json"),
+            trial_artifact_name(trial.trial_id, trial.attempts or 1, leaf),
             kind="exclusion",
         )
         trial.evidence = {**dict(trial.evidence or {}), "exclusion": artifact.sha256}
@@ -636,6 +655,29 @@ class RunService:
             trial_id=trial.trial_id,
         )
 
+    def _cancel_trials(
+        self, run_id: str, reason: str, failure_class: FailureClass, recovery_key: str,
+    ) -> bool:
+        exclusions: dict[str, str] = {}
+        for trial in self.store.list_trials(run_id):
+            if trial.state in {TrialState.VERDICT, TrialState.DEAD}:
+                continue
+            self._exclusion_evidence(trial, reason, failure_class, leaf="cancel-exclusion.json")
+            exclusions[trial.trial_id] = trial.evidence["exclusion"]
+        changed, cancelled = self.store.cancel_run_trials(
+            run_id, reason=reason, failure_class=failure_class.value,
+            exclusions=exclusions, recovery_key=recovery_key,
+        )
+        for trial_id in cancelled:
+            self.store.append_event(
+                run_id, "trial.excluded", {
+                    "reason": reason, "failure_class": failure_class.value,
+                    "evidence": exclusions[trial_id],
+                },
+                trial_id=trial_id,
+            )
+        return changed
+
     def cancel(self, run_id: str, *, reason: str) -> Run:
         run = self.store.get_run(run_id)
         if run.status is RunStatus.CANCELLED:
@@ -643,14 +685,10 @@ class RunService:
         if run.status in {RunStatus.COMPLETED, RunStatus.FAILED}:
             raise Conflict(f"run is already {run.status.value}")
         ensure_run(run.status, RunStatus.CANCELLED)
-        for trial in self.store.list_trials(run_id):
-            if trial.state in {TrialState.VERDICT, TrialState.DEAD}:
-                continue
-            self._dead_trial(trial, f"run cancelled: {reason}", FailureClass.POLICY_BLOCKED)
-        self.store.set_run_status(run_id, RunStatus.CANCELLED)
-        recovery = dict(run.recovery or {})
-        recovery["cancelled_reason"] = reason
-        self.store.set_run_recovery(run_id, recovery)
+        if not self._cancel_trials(
+            run_id, f"run cancelled: {reason}", FailureClass.POLICY_BLOCKED, "cancelled_reason",
+        ):
+            return self.store.get_run(run_id)
         self.store.append_event(
             run_id, "run.cancelled", {"reason": reason}, actor={"type": "human", "id": "local"}
         )
@@ -760,10 +798,10 @@ class RunService:
             f"BUDGET_EXHAUSTED: run wall-clock deadline exceeded "
             f"({int(run.spec.budget.max_wall_clock_s)}s)"
         )
-        for trial in self.store.list_trials(run_id):
-            if trial.state in {TrialState.VERDICT, TrialState.DEAD}:
-                continue
-            self._dead_trial(trial, reason, FailureClass.BUDGET_EXHAUSTED)
+        if not self._cancel_trials(
+            run_id, reason, FailureClass.BUDGET_EXHAUSTED, "deadline_exceeded",
+        ):
+            return self.store.get_run(run_id)
         action = Action.create(
             run_id=run_id,
             type=ActionType.KILL,
@@ -776,10 +814,6 @@ class RunService:
         self.store.save_action(action)
         self.store.append_event(run_id, "budget.killed", {"reason": reason})
         self.store.append_event(run_id, "action.succeeded", action.to_dict())
-        self.store.set_run_status(run_id, RunStatus.CANCELLED)
-        recovery = dict(run.recovery or {})
-        recovery["deadline_exceeded"] = reason
-        self.store.set_run_recovery(run_id, recovery)
         self.finalize(run_id)
         return self.store.get_run(run_id)
 

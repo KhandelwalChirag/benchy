@@ -269,7 +269,7 @@ class Planner:
             estimated_cost = None
             warnings.append(
                 "at least one model has an unknown price; cost is reported as unknown, "
-                "never $0.00, and token caps enforce the budget"
+                "never $0.00. Set max_usd to null for token-only mode"
             )
         elif cost_status == CostStatus.KNOWN_FREE.value:
             warnings.append(
@@ -289,6 +289,8 @@ class Planner:
             wall_clock = per_trial_seconds * waves
 
         budget_ok = True
+        if spec.budget.max_usd is not None and unknown_price:
+            budget_ok = False
         if spec.budget.max_usd is not None and estimated_cost is not None:
             if estimated_cost > spec.budget.max_usd:
                 budget_ok = False

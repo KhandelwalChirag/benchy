@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from benchy.kernel.core.hashing import canonical_json, hash_json, sha256_bytes, sha256_file
+from benchy.kernel.core.suite_evidence import verify_suite_coverage
 
 
 @dataclass
@@ -200,6 +201,7 @@ def verify_bundle(bundle_dir: str | os.PathLike[str]) -> tuple[bool, list[str], 
             errors.append(f"artifact hash mismatch: {artifact.get('name')} ({sha[:12]}…)")
         if artifact.get("size") != path.stat().st_size:
             errors.append(f"artifact size mismatch: {artifact.get('name')}")
+    errors.extend(verify_suite_coverage(manifest))
 
     if not (bundle / "events.jsonl").exists():
         errors.append("missing events.jsonl")

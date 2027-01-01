@@ -24,6 +24,7 @@ from benchy.domain import (
     SourceRepo,
     TaskDef,
 )
+from benchy.errors import NotFound
 from benchy.hashing import hash_tree, sha256_json
 from benchy.store import Store
 
@@ -471,12 +472,27 @@ def register_local_suite(
         raise FileNotFoundError(f"suite path does not exist: {root}")
     suite: dict[str, Any] = {}
     task_paths: list[Path] = []
-    if root.is_file():
-        suite = _load_json(root)
-        root = root.parent
-        task_paths = [root / item for item in suite.get("tasks", [])] if suite.get("tasks") else []
-    elif (root / "suite.json").exists():
-        suite = _load_json(root / "suite.json")
+    manifest_path = root if root.is_file() else root / "suite.json"
+    if manifest_path.is_file():
+        suite = _load_json(manifest_path)
+        if not isinstance(suite, dict):
+            raise ValueError("suite manifest must be an object")
+        if "schema_version" in suite:
+            # Explicitly versioned manifests promise the canonical denominator
+            # and exclusion contract. Validate before reading tasks or saving
+            # either record. Legacy unversioned suites retain their intake path.
+            from benchy.suites import validate_manifest_file
+
+            if type(suite["schema_version"]) is not int:
+                raise ValueError("invalid suite manifest: schema_version must be an integer")
+            try:
+                errors = validate_manifest_file(manifest_path)
+            except (OSError, UnicodeError, TypeError, ValueError) as exc:
+                raise ValueError("invalid suite manifest: could not validate manifest") from exc
+            if errors:
+                raise ValueError("invalid suite manifest: " + "; ".join(errors))
+        if root.is_file():
+            root = root.parent
         task_paths = [root / item for item in suite.get("tasks", [])] if suite.get("tasks") else []
     if not task_paths:
         task_paths = sorted(root.glob("*.json")) if root.is_dir() else []
@@ -485,6 +501,8 @@ def register_local_suite(
     bmv_id = f"bmkv_{sha256_json({'path': str(root), 'version': version})[:12]}"
     task_specs: list[tuple[TaskDef, dict[str, Any]]] = []
     for task_path in task_paths:
+        if "schema_version" in suite and not task_path.resolve().is_relative_to(root):
+            raise ValueError("versioned suite task must stay inside the suite directory")
         data = _load_json(task_path)
         if "task_id" not in data:
             continue
@@ -503,6 +521,11 @@ def register_local_suite(
         raise ValueError(f"no task definitions found under {root}")
 
     derived_mode = _derive_verifier_mode([t for t, _ in task_specs])
+    upstream = None
+    if "schema_version" in suite:
+        from benchy.suite_evidence import freeze_suite_evidence
+
+        upstream = freeze_suite_evidence(root, suite, store, [task.task_id for task, _ in task_specs])
     benchmark = Benchmark(
         benchmark_id=benchmark_id,
         project_id=project_id,
@@ -512,7 +535,6 @@ def register_local_suite(
         license=license,
         description=suite.get("description", ""),
     )
-    store.save_benchmark(benchmark)
     version_obj = BenchmarkVersion(
         benchmark_version_id=bmv_id,
         benchmark_id=benchmark_id,
@@ -526,9 +548,19 @@ def register_local_suite(
             "license": license,
             # Keep the requested value visible for audit; the task modes win.
             "requested_verifier_mode": verifier_mode or derived_mode,
+            **({"upstream_suite": upstream} if upstream is not None else {}),
         },
         health="unknown",
     )
+    try:
+        existing = store.get_benchmark_version(bmv_id)
+    except NotFound:
+        existing = None
+    if existing is not None and (upstream is not None or "upstream_suite" in existing.provenance):
+        if existing.digest != version_obj.digest:
+            raise ValueError("versioned suite already exists with different content; use a new version")
+        return existing
+    store.save_benchmark(benchmark)
     store.save_benchmark_version(version_obj, {t.task_id: s for t, s in task_specs})
     return version_obj
 

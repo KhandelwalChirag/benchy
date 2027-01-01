@@ -861,6 +861,19 @@ class BuiltinSetupAssistant(SetupAssistant):
                 {"role": "user", "content": request.prompt},
             ],
         }
+        # NVIDIA's OpenAI-compatible endpoint accepts these top-level fields.
+        # Keep the remaining completion budget available for the JSON answer.
+        reasoning_budget = os.environ.get("BENCHY_SETUP_NIM_REASONING_BUDGET", "").strip()
+        if self.base_url == "https://integrate.api.nvidia.com/v1" and reasoning_budget:
+            ceiling = min(4096, self.limits.max_completion_tokens // 2)
+            if not re.fullmatch(r"[0-9]{1,4}", reasoning_budget) or not (
+                1 <= int(reasoning_budget) <= ceiling
+            ):
+                raise AssistantUnavailable(
+                    f"BENCHY_SETUP_NIM_REASONING_BUDGET must be between 1 and {ceiling}"
+                )
+            payload["reasoning_budget"] = int(reasoning_budget)
+            payload["chat_template_kwargs"] = {"enable_thinking": True}
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -1208,10 +1221,8 @@ def _resolve_builtin(
         or os.environ.get("BENCHY_SETUP_MODEL")
         or ""
     )
-    api_key_ref = str(
-        options.get("api_key_ref")
-        or os.environ.get("BENCHY_SETUP_API_KEY_REF")
-        or "env://BENCHY_SETUP_API_KEY"
+    api_key_ref = str(options.get("api_key_ref") or "") if "api_key_ref" in options else (
+        os.environ.get("BENCHY_SETUP_API_KEY_REF") or "env://BENCHY_SETUP_API_KEY"
     )
     api_key = str(options.get("api_key") or "")
     if not api_key and settings is not None and api_key_ref:

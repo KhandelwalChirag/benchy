@@ -79,6 +79,9 @@ benchy handoff repair RUN
 
 `handoff evaluate` is the one-call path: clone → scanner → nine gates → freeze →
 health → plan → run → verifier repeats → bounded repair → offline bundle verify.
+Use `--max-usd`, `--max-prompt-tokens`, `--max-completion-tokens`, and
+`--max-seconds` to cap the benchmark run. `--timeout` controls how long the
+command waits for the run to finish.
 
 ## Providers and nodes
 

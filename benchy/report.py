@@ -27,8 +27,10 @@ from benchy.costing import (
 )
 from benchy.domain import Checkpoint, Run, Trial
 from benchy.hashing import canonical_json, now, sha256_bytes, sha256_file, sha256_json
+from benchy.kernel.core.suite_evidence import verify_suite_coverage
 from benchy.states import FailureClass, RunStatus, TrialState, Verdict
 from benchy.store import Store
+from benchy.suite_evidence import evidence_bytes, public_benchmark, suite_coverage
 from benchy.timeouts import DEFAULT_MAX_TRIAL_TIMEOUT_S, DEFAULT_TRIAL_TIMEOUT_S
 
 
@@ -235,7 +237,7 @@ def build_summary(store: Store, settings: Settings, run: Run) -> dict[str, Any]:
             arm.benchmark_version_id for arm in run.spec.arms if isinstance(run.spec.arms, list)
         ):
             item = store.get_benchmark_version(bmv_id)
-            benchmarks.append(item.to_dict(include_tasks=False))
+            benchmarks.append(public_benchmark(item.to_dict(include_tasks=False)))
         benchmark = store.get_benchmark_version(
             run.spec.arms[0].benchmark_version_id if run.spec.arms else ""
         )
@@ -420,10 +422,21 @@ def build_summary(store: Store, settings: Settings, run: Run) -> dict[str, Any]:
         "score_display": _pct(passed, scored) if scored else "n/a",
         "exclusion_rate": round(len(excluded) / len(trials), 6) if trials else 0.0,
     }
+    ledger = store.budget_ledger_summary(run.run_id)
+    preflight_rows = [r for r in ledger["requests"] if r["kind"] == "preflight"]
+    preflight_usd = round(sum(r["u"] for r in preflight_rows if r["status"] in {"SETTLED", "OVERRUN"}) / 1e9, 6)
+    uncertain = any(r["status"] in {"RESERVED", "UNCERTAIN"} or r["unknown_price"] for r in ledger["requests"])
+    total_cost_status = (CostStatus.UNKNOWN.value
+                         if uncertain and cost_status != CostStatus.KNOWN_FREE.value else cost_status)
+    if preflight_usd and total_cost_status == CostStatus.KNOWN_FREE.value:
+        total_cost_status = CostStatus.KNOWN.value
     cost_block = {
         "evaluated_usd": cost,
         "internal_agent_usd": internal_spend,
-        "total_usd": round(cost + internal_spend, 6),
+        "preflight_usd": preflight_usd,
+        "total_usd": round(cost + internal_spend + preflight_usd, 6),
+        "total_cost_status": total_cost_status,
+        "budget_ledger": ledger,
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "calls": sum(int(_gateway(t).get("calls", 0)) for t in trials),
@@ -454,7 +467,7 @@ def build_summary(store: Store, settings: Settings, run: Run) -> dict[str, Any]:
         ),
     }
     # Cost dashboard (additive; existing cost/total keys are preserved).
-    total_spend = round(cost + internal_spend, 6)
+    total_spend = round(cost + internal_spend + preflight_usd, 6)
     internal_share = round(internal_spend / total_spend, 6) if total_spend > 0 else 0.0
     evaluated_share = round(cost / total_spend, 6) if total_spend > 0 else 0.0
     estimated = float(run.plan.estimated_cost_usd) if run.plan and run.plan.estimated_cost_usd is not None else None
@@ -598,14 +611,20 @@ def build_summary(store: Store, settings: Settings, run: Run) -> dict[str, Any]:
             }
         )
     budget = run.spec.budget
-    usd_cap_enforceable = cost_status != CostStatus.UNKNOWN.value
+    charged = ledger["requests"]
+    budget_usd = sum(row["known_u"] for row in charged) / 1e9 if charged else cost
+    budget_prompt = sum(row["p"] for row in charged) if charged else prompt_tokens
+    budget_completion = sum(row["c"] for row in charged) if charged else completion_tokens
+    usd_cap_enforceable = budget.max_usd is not None and not ledger["blocked_reason"] and (
+        bool(charged) or cost_status != CostStatus.UNKNOWN.value
+    )
     budget_remaining_usd = (
-        round(max(0.0, float(budget.max_usd) - cost), 6)
+        round(max(0.0, float(budget.max_usd) - budget_usd), 9)
         if budget.max_usd is not None
         else None
     )
-    prompt_remaining = max(0, int(budget.max_prompt_tokens) - prompt_tokens)
-    completion_remaining = max(0, int(budget.max_completion_tokens) - completion_tokens)
+    prompt_remaining = max(0, int(budget.max_prompt_tokens) - budget_prompt)
+    completion_remaining = max(0, int(budget.max_completion_tokens) - budget_completion)
     cost_dashboard = {
         "evaluated_usd": cost,
         "internal_agent_usd": internal_spend,
@@ -671,15 +690,15 @@ def build_summary(store: Store, settings: Settings, run: Run) -> dict[str, Any]:
         },
         "budget": {
             "max_usd": budget.max_usd,
-            "spent_usd": cost,
-            "spent_display": display_cost(cost, cost_status),
+            "spent_usd": round(cost + preflight_usd, 6),
+            "spent_status": total_cost_status,
+            "spent_display": display_cost(cost + preflight_usd, total_cost_status),
             "remaining_usd": budget_remaining_usd,
-            "remaining_usd_is_lower_bound": cost_status == CostStatus.UNKNOWN.value,
+            "remaining_usd_is_lower_bound": bool(ledger["uncertain"]["requests"] or ledger["in_flight"]["requests"]),
             "usd_cap_enforceable": usd_cap_enforceable,
             "usd_cap_status": (
-                "unknown-cost calls cannot be evaluated against the USD cap; token caps are the hard limit"
-                if not usd_cap_enforceable
-                else "all calls priced and metered"
+                ledger["blocked_reason"] or ("no USD cap" if budget.max_usd is None else
+                "USD admission uses reserved usage" if usd_cap_enforceable else "USD cap cannot be evaluated")
             ),
             "max_prompt_tokens": budget.max_prompt_tokens,
             "prompt_tokens": prompt_tokens,
@@ -829,6 +848,7 @@ def build_summary(store: Store, settings: Settings, run: Run) -> dict[str, Any]:
             "build_consistent": build_consistent,
         },
         "denominator": denominator,
+        "upstream_suites": suite_coverage(benchmarks),
         "cost": cost_block,
         "cost_dashboard": cost_dashboard,
         "timeouts": timeouts,
@@ -840,7 +860,7 @@ def build_summary(store: Store, settings: Settings, run: Run) -> dict[str, Any]:
         "per_model": per_model_rows,
         "counts": counts,
         "trials": [t.to_dict() for t in trials],
-        "benchmark": benchmark.to_dict(include_tasks=False) if benchmark else None,
+        "benchmark": public_benchmark(benchmark.to_dict(include_tasks=False)) if benchmark else None,
         "benchmarks": benchmarks,
         "harness": run.spec.harness_manifest_id,
         "verification": {
@@ -942,6 +962,19 @@ def render_markdown(summary: dict[str, Any], run: Run) -> str:
                 f"| `{item['trial_id']}` | {item['task_id']} | {item['failure_class']} | "
                 f"{str(item['reason']).replace('|', '/')[:200]} | {item['confidence']} |"
             )
+        lines.append("")
+    for suite in summary.get("upstream_suites") or []:
+        lines.append(f"### Upstream suite `{suite['benchmark_version_id']}`")
+        lines.append("")
+        lines.append(f"Declared tasks: {suite['total_declared_tasks']}. "
+                     f"Counted tasks: {suite['counted_tasks']}. "
+                     f"Upstream exclusions: {suite['excluded_tasks']}. "
+                     "These are suite-level counts and do not add attempted trials.")
+        lines.append("")
+        for entry in suite["exclusions"]:
+            reason = str(entry["reason"]).replace("\n", " ")
+            lines.append(f"- `{entry['task_id']}` · {entry['class']} · {reason} "
+                         f"(evidence SHA-256 `{entry['evidence']['sha256']}`)")
         lines.append("")
     timeouts = summary.get("timeouts") or {}
     if timeouts:
@@ -1088,12 +1121,12 @@ def render_markdown(summary: dict[str, Any], run: Run) -> str:
         if max_usd is None:
             lines.append(
                 f"- Budget: no USD cap · observed spend "
-                f"{_cost_cell(budget.get('spent_usd'), dash.get('cost_status', 'UNKNOWN'))}"
+                f"{_cost_cell(budget.get('spent_usd'), budget.get('spent_status', dash.get('cost_status', 'UNKNOWN')))}"
             )
         else:
             remaining = budget.get("remaining_usd")
             lines.append(
-                f"- Budget: spent {_cost_cell(budget.get('spent_usd'), dash.get('cost_status', 'UNKNOWN'))} of "
+                f"- Budget: spent {_cost_cell(budget.get('spent_usd'), budget.get('spent_status', dash.get('cost_status', 'UNKNOWN')))} of "
                 f"${float(max_usd):.4f} "
                 f"(remaining {'lower bound $' if budget.get('remaining_usd_is_lower_bound') else '$'}"
                 f"{float(remaining or 0.0):.4f})"
@@ -1229,6 +1262,17 @@ class EvidenceService:
                     kind="overlay",
                     media_type="application/x-tar",
                 )
+        # Include the original upstream evidence bytes in the portable bundle.
+        # These are suite declarations and never create synthetic trial records.
+        for suite in summary.get("upstream_suites") or []:
+            bmv_id = suite["benchmark_version_id"]
+            for entry in suite["exclusions"]:
+                data = evidence_bytes(entry, self.artifacts)
+                digest = entry["evidence"]["sha256"]
+                self.artifacts.put_run_bytes(
+                    self.store, run_id, data, f"suite-evidence/{bmv_id}/{digest}.bin",
+                    kind="upstream-suite-evidence",
+                )
         bundle = self.settings.run_bundle_dir(run_id)
         if bundle.exists():
             shutil.rmtree(bundle)
@@ -1301,6 +1345,7 @@ class EvidenceService:
                 },
                 "integrity": summary["integrity"],
                 "exclusions": summary["exclusions"],
+                "upstream_suites": summary.get("upstream_suites") or [],
                 "verification": summary["verification"],
                 "timeouts": summary.get("timeouts", {}),
                 "security": summary.get("security", {}),
@@ -1451,6 +1496,7 @@ class EvidenceService:
                 errors.append(f"artifact hash mismatch: {artifact.get('name')} ({sha[:12]}…)")
             if int(artifact.get("size", -1)) != path.stat().st_size:
                 errors.append(f"artifact size mismatch: {artifact.get('name')}")
+        errors.extend(verify_suite_coverage(manifest))
         events_path = bundle / "events.jsonl"
         if not events_path.exists():
             errors.append("missing events.jsonl")

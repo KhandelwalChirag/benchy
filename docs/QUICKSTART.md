@@ -1,12 +1,9 @@
 # Quickstart — install, guided setup, run, verified evidence
 
-**Status:** verified 2026-11-16 on WSL2/Linux, Python 3.12.15, Docker 29.7.2,
-Benchy 2.1.0.
-**Scope:** the shortest path a newcomer can follow from a checkout to a bundle
-that verifies offline. The install, API, guided-setup, run, offline-verify, and
-cleanup commands in this page were run with a throwaway `BENCHY_HOME`; the exact
-command → result record, including what was covered by tests instead, is
-[`DOCS-VERIFICATION.md`](DOCS-VERIFICATION.md).
+Use this guide to go from a checkout to a bundle that verifies offline.
+[Historical command verification](DOCS-VERIFICATION.md) covers Benchy 2.0.0.
+[Local release readiness](LOCAL-RELEASE-READINESS.md) tracks newer test results
+and the conditions still required to qualify a release artifact.
 
 ## 1. Requirements
 
@@ -15,7 +12,7 @@ command → result record, including what was covered by tests instead, is
 | Linux, WSL2, or macOS | Native Windows is not supported; use WSL2. |
 | Python 3.11+ | 3.11, 3.12, and 3.13 are supported in CI. |
 | `git` | Required for the installer and harness onboarding. |
-| Docker | Optional for the fixture demo, recommended for isolated scored runs. Onboarding gates fail closed without Docker unless you explicitly set `BENCHY_RUNTIME=process`. |
+| Docker | Required for isolated onboarding and execution. Use `BENCHY_RUNTIME=process` explicitly for trusted local fixture work without Docker. |
 | Network | Needed to clone a remote repository or call a model provider. The fixture demo works offline. |
 
 No database server, hosted account, or API key is required for the fixture demo.
@@ -150,6 +147,19 @@ The reason names the limiting resource (CPU, memory, containers, safe cap,
 requested value, insufficient resources, or Docker). The resolution is frozen
 into the run spec before start. It never changes the worker setting
 `max_workers`; applying it to the worker is a separate confirmed action.
+
+A `$0` budget requires a known-free chat endpoint and built-in setup in the
+dashboard. For finite USD budgets, the run's model preflight and chat requests
+reserve against one shared balance before forwarding. Benchy retains the
+reservation if the worker stops mid-request or the provider omits usage.
+Choose a blank USD field or `--token-only` to run a model with an unknown price.
+The benchmark budget covers model requests made through the run. Setup assistant
+costs are separate.
+
+Request bounds assume text-only chat, a tokenizer and chat template within the
+conservative prompt bound, and a provider that honors the output limit. If a
+provider reports an overrun, Benchy stops new requests. Use a provider-side
+spend limit when you need an independent billing ceiling.
 
 ### Assistant incidents and approvals
 

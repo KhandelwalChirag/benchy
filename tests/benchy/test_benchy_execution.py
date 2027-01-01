@@ -62,7 +62,7 @@ def test_flaky_verifier_is_excluded_never_model_fail(context, run_factory, built
 
 
 def test_unknown_price_is_explicit_and_token_counts_survive(context, run_factory):
-    run = run_factory(models=["mystery-model"], tasks=["write-greeting"])
+    run = run_factory(models=["mystery-model"], tasks=["write-greeting"], budget={"max_usd": None})
     context.worker.drain(timeout_s=40)
     report = context.store.get_report(run.run_id)["json"]
     assert report["cost"]["price_known"] is False
@@ -122,7 +122,7 @@ def test_token_cap_kills_runaway_trial(context, run_factory):
     run = run_factory(
         models=["mystery-model"],
         tasks=["write-greeting"],
-        budget={"max_usd": 5.0, "max_prompt_tokens": 200, "max_completion_tokens": 10},
+        budget={"max_usd": None, "max_prompt_tokens": 200, "max_completion_tokens": 10},
         metadata={"inject": {"token_cap": True}},
     )
     context.worker.drain(timeout_s=40)

@@ -271,6 +271,32 @@ CREATE TABLE IF NOT EXISTS leases (
 CREATE INDEX IF NOT EXISTS idx_leases_active ON leases(status, expires_at);
 CREATE INDEX IF NOT EXISTS idx_leases_trial ON leases(trial_id, status);
 
+CREATE TABLE IF NOT EXISTS budget_ledgers (
+  run_id TEXT PRIMARY KEY,
+  blocked_reason TEXT NOT NULL DEFAULT '',
+  created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS budget_requests (
+  request_id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  trial_id TEXT NOT NULL DEFAULT '',
+  fence INTEGER NOT NULL DEFAULT 0,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  prompt_bound INTEGER NOT NULL,
+  completion_bound INTEGER NOT NULL,
+  usd_bound_nano INTEGER NOT NULL,
+  prompt_charged INTEGER NOT NULL,
+  completion_charged INTEGER NOT NULL,
+  usd_charged_nano INTEGER NOT NULL,
+  input_rate TEXT NOT NULL,
+  output_rate TEXT NOT NULL,
+  price_known INTEGER NOT NULL,
+  created_at REAL NOT NULL,
+  settled_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_budget_requests_run ON budget_requests(run_id);
+
 CREATE TABLE IF NOT EXISTS events (
   run_id TEXT NOT NULL,
   seq INTEGER NOT NULL,
@@ -1655,6 +1681,163 @@ class Store:
             c.execute(f"UPDATE runs SET {', '.join(fields)} WHERE run_id=?", tuple(params))
         self._notify()
 
+    def pause_run_for_budget(self, run_id: str) -> bool:
+        """A late budget stop must never resurrect a cancelled run."""
+        with self._tx() as c:
+            changed = c.execute(
+                "UPDATE runs SET status='PAUSED',updated_at=? WHERE run_id=? "
+                "AND status IN ('RUNNING','QUEUED')", (now(), run_id),
+            ).rowcount > 0
+        if changed:
+            self._notify()
+        return changed
+
+    def reserve_budget_request(
+        self, run_id: str, trial_id: str, fence: int, prompt: int, output: int,
+        endpoint_id: str, model_id: str,
+    ) -> tuple[str, int]:
+        """Atomically reserve against the frozen run budget across processes."""
+        from decimal import Decimal
+        from benchy.budget import BudgetDenied, output_within_usd, usd_cap_nano, usd_nano
+        from benchy.costing import CostStatus
+
+        with self._tx() as c:
+            run = c.execute("SELECT status,spec_json FROM runs WHERE run_id=?", (run_id,)).fetchone()
+            if run is None:
+                raise BudgetDenied("run does not exist")
+            if trial_id:
+                lease = c.execute(
+                    "SELECT 1 FROM leases WHERE run_id=? AND trial_id=? AND fence=? "
+                    "AND status='ACTIVE' AND expires_at>=?", (run_id, trial_id, fence, now()),
+                ).fetchone()
+                if not lease or run["status"] not in {"RUNNING", "QUEUED"}:
+                    raise BudgetDenied("trial lease is no longer active")
+            elif run["status"] not in {"DRAFT", "PLANNED"}:
+                raise BudgetDenied("run preflight is no longer active")
+            spec = json.loads(run["spec_json"])
+            models = [a["model"] for a in spec["arms"] if
+                      a["model"]["endpoint_id"] == endpoint_id and a["model"]["model_id"] == model_id]
+            if not models:
+                raise BudgetDenied("model is not a frozen run arm")
+            if trial_id:
+                trial = c.execute("SELECT model_id FROM trials WHERE trial_id=? AND run_id=?",
+                                  (trial_id, run_id)).fetchone()
+                if not trial or trial["model_id"] != model_id:
+                    raise BudgetDenied("model does not match the trial")
+            model = ModelRef.from_dict(models[0])
+            input_rate, output_rate = str(model.input_per_1m), str(model.output_per_1m)
+            if any(not Decimal(rate).is_finite() or Decimal(rate) < 0 for rate in (input_rate, output_rate)):
+                raise BudgetDenied("model price must be finite and nonnegative")
+            price_known = model.cost_status != CostStatus.UNKNOWN.value
+            budget = spec["budget"]
+            cap_usd = budget.get("max_usd")
+            if cap_usd is not None and not price_known:
+                raise BudgetDenied("unknown model price with a USD cap; set max_usd to null for token-only mode")
+            ledger = c.execute("SELECT blocked_reason FROM budget_ledgers WHERE run_id=?", (run_id,)).fetchone()
+            if ledger is None:
+                # An older run may already have measured trial usage. Carry it
+                # forward once. Unknown historical usage cannot be bounded.
+                old = c.execute("SELECT * FROM trials WHERE run_id=?", (run_id,)).fetchall()
+                blocked = ""
+                c.execute("INSERT INTO budget_ledgers(run_id,created_at) VALUES(?,?)", (run_id, now()))
+                for t in old:
+                    gateway = json.loads(t["verification_json"] or "{}").get("gateway") or {}
+                    if gateway.get("unknown_usage_calls") or gateway.get("unknown_price_calls"):
+                        blocked = "historical usage or price is unknown; start a new run"
+                    if t["prompt_tokens"] or t["completion_tokens"] or t["cost_usd"]:
+                        nano = usd_cap_nano(t["cost_usd"]) + (1000 if t["cost_usd"] else 0)
+                        c.execute(
+                            "INSERT INTO budget_requests VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, ?,NULL)",
+                            (f"legacy_{t['trial_id']}", run_id, t["trial_id"], 0, "legacy", "SETTLED",
+                             t["prompt_tokens"], t["completion_tokens"], nano, t["prompt_tokens"],
+                             t["completion_tokens"], nano, "0", "0", 1, now()),
+                        )
+                if blocked:
+                    c.execute("UPDATE budget_ledgers SET blocked_reason=? WHERE run_id=?", (blocked, run_id))
+            else:
+                blocked = ledger["blocked_reason"]
+            if blocked:
+                raise BudgetDenied(blocked)
+            used = c.execute(
+                "SELECT COALESCE(SUM(prompt_charged),0) p, COALESCE(SUM(completion_charged),0) c,"
+                "COALESCE(SUM(usd_charged_nano),0) u FROM budget_requests WHERE run_id=?", (run_id,),
+            ).fetchone()
+            if prompt > int(budget["max_prompt_tokens"]) - used["p"]:
+                raise BudgetDenied("run prompt-token cap reached")
+            output = min(output, int(budget["max_completion_tokens"]) - used["c"])
+            if cap_usd is not None:
+                available = usd_cap_nano(cap_usd) - used["u"]
+                output = min(output, output_within_usd(available, prompt, input_rate, output_rate))
+            if output <= 0:
+                raise BudgetDenied("run completion-token or USD cap reached")
+            usd = usd_nano(prompt, output, input_rate, output_rate) if price_known else 0
+            request_id = f"budget_{uuid.uuid4().hex}"
+            c.execute(
+                "INSERT INTO budget_requests VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
+                (request_id, run_id, trial_id, fence, "trial" if trial_id else "preflight", "RESERVED",
+                 prompt, output, usd, prompt, output, usd, input_rate, output_rate, int(price_known), now()),
+            )
+        return request_id, output
+
+    def settle_budget_request(self, request_id: str, usage: dict[str, int] | None) -> None:
+        """Retain the full reservation on missing usage or interrupted calls."""
+        from benchy.budget import usd_nano
+
+        with self._tx() as c:
+            row = c.execute("SELECT * FROM budget_requests WHERE request_id=?", (request_id,)).fetchone()
+            if row is None or row["status"] != "RESERVED":
+                return
+            if usage is None:
+                c.execute("UPDATE budget_requests SET status='UNCERTAIN',settled_at=? WHERE request_id=?",
+                          (now(), request_id))
+                return
+            p, out = usage["prompt_tokens"], usage["completion_tokens"]
+            if type(p) is not int or type(out) is not int or p < 0 or out < 0:
+                raise ValueError("invalid budget usage")
+            usd = usd_nano(p, out, row["input_rate"], row["output_rate"]) if row["price_known"] else 0
+            over = p > row["prompt_bound"] or out > row["completion_bound"] or usd > row["usd_bound_nano"]
+            c.execute(
+                "UPDATE budget_requests SET status=?,prompt_charged=?,completion_charged=?,"
+                "usd_charged_nano=?,settled_at=? WHERE request_id=?",
+                ("OVERRUN" if over else "SETTLED", p, out, usd, now(), request_id),
+            )
+            if over:
+                c.execute("UPDATE budget_ledgers SET blocked_reason=? WHERE run_id=?",
+                          ("provider exceeded its reserved token bound; requests blocked", row["run_id"]))
+
+    def budget_ledger_summary(self, run_id: str) -> dict[str, Any]:
+        rows = self._all(
+            "SELECT kind,effective_status AS status,COUNT(*) n,SUM(prompt_charged) p,SUM(completion_charged) c,"
+            "SUM(usd_charged_nano) u,SUM(CASE WHEN price_known=0 THEN 1 ELSE 0 END) unknown_price,"
+            "SUM(CASE WHEN price_known=1 THEN usd_charged_nano ELSE 0 END) known_u "
+            "FROM (SELECT r.*, CASE WHEN r.status='RESERVED' AND r.trial_id<>'' AND NOT EXISTS ("
+            "SELECT 1 FROM leases l WHERE l.run_id=r.run_id AND l.trial_id=r.trial_id "
+            "AND l.fence=r.fence AND l.status='ACTIVE' AND l.expires_at>=?"
+            ") THEN 'UNCERTAIN' ELSE r.status END effective_status "
+            "FROM budget_requests r WHERE r.run_id=?) GROUP BY kind,effective_status", (now(), run_id),
+        )
+        groups = [dict(row) for row in rows]
+
+        def totals(statuses: set[str]) -> dict[str, Any]:
+            selected = [row for row in groups if row["status"] in statuses]
+            known = sum(row["known_u"] for row in selected) / 1e9
+            return {
+                "requests": sum(row["n"] for row in selected),
+                "prompt_tokens": sum(row["p"] for row in selected),
+                "completion_tokens": sum(row["c"] for row in selected),
+                "usd": None if any(row["unknown_price"] for row in selected) else known,
+                "known_usd_subtotal": known,
+            }
+
+        ledger = self._one("SELECT blocked_reason FROM budget_ledgers WHERE run_id=?", (run_id,))
+        return {
+            "settled": totals({"SETTLED", "OVERRUN"}),
+            "in_flight": totals({"RESERVED"}),
+            "uncertain": totals({"UNCERTAIN"}),
+            "blocked_reason": ledger["blocked_reason"] if ledger else "",
+            "requests": groups, "unit_usd": "nanodollars",
+        }
+
     def set_run_finalization(
         self,
         run_id: str,
@@ -1795,13 +1978,63 @@ class Store:
         params.extend([int(limit), int(offset)])
         return [self._trial_row(r) for r in self._all(sql, params)]
 
+    def cancel_run_trials(
+        self, run_id: str, *, reason: str, failure_class: str,
+        exclusions: dict[str, str], recovery_key: str,
+    ) -> tuple[bool, list[str]]:
+        """Cancel unfinished trials and revoke their fences in one transaction.
+
+        A worker may be between any two operations when cancellation arrives.
+        Clearing the fence and releasing the lease with the terminal state makes
+        every later write by that worker fail, including writes already queued
+        on the SQLite lock.
+        """
+        with self._tx() as c:
+            run = c.execute("SELECT status,recovery_json FROM runs WHERE run_id=?", (run_id,)).fetchone()
+            if run is None:
+                raise NotFound(f"run not found: {run_id}")
+            if run["status"] in {"COMPLETED", "FAILED"}:
+                raise Conflict(f"run is already {run['status']}")
+            if run["status"] == "CANCELLED":
+                return False, []
+            rows = c.execute(
+                "SELECT trial_id,evidence_json FROM trials WHERE run_id=? "
+                "AND state NOT IN ('VERDICT','DEAD')", (run_id,),
+            ).fetchall()
+            if any(row["trial_id"] not in exclusions for row in rows):
+                raise Conflict("trial matrix changed during cancellation; retry cancellation")
+            stamp = now()
+            for row in rows:
+                trial_id = row["trial_id"]
+                evidence = json.loads(row["evidence_json"] or "{}")
+                evidence["exclusion"] = exclusions[trial_id]
+                c.execute(
+                    "UPDATE trials SET state='DEAD',verdict=NULL,excluded=1,failure_class=?,"
+                    "exclude_reason=?,evidence_json=?,lease_fence=0,updated_at=? WHERE trial_id=?",
+                    (failure_class, reason, canonical_json(evidence), stamp, trial_id),
+                )
+                c.execute("UPDATE leases SET status='REVOKED' WHERE trial_id=? AND status='ACTIVE'", (trial_id,))
+                c.execute(
+                    "UPDATE attempts SET state='INTERRUPTED',failure_class=?,reason=?,finished_at=? "
+                    "WHERE trial_id=? AND state='RUNNING'", (failure_class, reason, stamp, trial_id),
+                )
+            recovery = json.loads(run["recovery_json"] or "{}")
+            recovery[recovery_key] = reason.removeprefix("run cancelled: ") if recovery_key == "cancelled_reason" else reason
+            c.execute(
+                "UPDATE runs SET status='CANCELLED',recovery_json=?,finished_at=?,updated_at=? WHERE run_id=?",
+                (canonical_json(recovery), stamp, stamp, run_id),
+            )
+        self._notify()
+        return True, [row["trial_id"] for row in rows]
+
     def save_trial(self, trial: Trial, *, fence: int | None = None) -> bool:
         """Persist a trial. With ``fence``, a stale worker write is rejected."""
         with self._tx() as c:
             where = "trial_id=?"
             params_tail: list[Any] = [trial.trial_id]
             if fence is not None:
-                where += " AND lease_fence=?"
+                where += " AND lease_fence=? AND EXISTS (SELECT 1 FROM leases l WHERE " \
+                    "l.trial_id=trials.trial_id AND l.fence=trials.lease_fence AND l.status='ACTIVE')"
                 params_tail.append(int(fence))
             cur = c.execute(
                 "UPDATE trials SET state=?, verdict=?, failure_class=?, excluded=?, exclude_reason=?,"
@@ -1879,7 +2112,8 @@ class Store:
         where = "trial_id=?"
         params.append(trial_id)
         if fence is not None:
-            where += " AND lease_fence=?"
+            where += " AND lease_fence=? AND EXISTS (SELECT 1 FROM leases l WHERE " \
+                "l.trial_id=trials.trial_id AND l.fence=trials.lease_fence AND l.status='ACTIVE')"
             params.append(int(fence))
         with self._tx() as c:
             cur = c.execute(f"UPDATE trials SET {', '.join(sets)} WHERE {where}", tuple(params))

@@ -1,8 +1,9 @@
 # Benchy
 
-**A complete hands-off benchmarking suite for coding agents.** Point it at a
-repository, pick benchmarks and models, and get a reproducible, defensible result
-with evidence you can verify offline — without building the environment by hand.
+**Local benchmarking for coding agents.** Point Benchy at a repository, pick a
+benchmark and models, and inspect the run and its offline-verifiable evidence.
+Supported headless harnesses can onboard automatically. Other repositories stop
+with setup diagnostics when Benchy cannot verify a runnable configuration.
 
 Local-first by default: one API, one worker, and a web console on your machine,
 SQLite and filesystem storage, no account, no hosted service, no telemetry. The
@@ -36,9 +37,9 @@ dispose.
 
 ## Install
 
-Requires Python 3.11+, `git`, and a POSIX shell. Docker is recommended for
-isolated scored runs; Linux, WSL2, and macOS are supported (native Windows is not
-— use WSL2). No database server, account, or API key is needed for the demo.
+Requires Python 3.11 or newer, `git`, and a POSIX shell. CI tests Python 3.11
+through 3.13. Use Docker for isolated runs on Linux, WSL2, or macOS. No
+database server, Benchy account, or model API key is needed for the demo.
 
 ```bash
 bash install.sh          # uses uv, then pipx, then a private venv
@@ -57,8 +58,8 @@ benchy demo
 
 A fixture repository goes through onboarding gates, two tasks with two verifier
 repeats each, a planted OOM that Guardian recovers, a report, and a portable
-evidence bundle; the command exits `0` only if the bundle verifies. No key and no
-network are needed. Docker is used when it is reachable; onboarding gates fail
+evidence bundle; the command exits `0` only if the bundle verifies. It uses a
+local fixture model. Docker may need to pull base images on a first run. Onboarding gates fail
 closed without it, so on a Docker-less machine set `BENCHY_RUNTIME=process`
 explicitly to run the fixture on the host.
 
@@ -76,6 +77,8 @@ own repository, with model and provider selection before anything is spent.
 
 A step-by-step walkthrough, including the CLI-only path and troubleshooting, is
 in [`docs/QUICKSTART.md`](docs/QUICKSTART.md).
+
+See [Contributing](CONTRIBUTING.md) for local development and issue reporting.
 
 ## Documentation
 

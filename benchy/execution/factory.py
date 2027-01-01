@@ -31,6 +31,7 @@ from benchy.execution.base import (
     safe_relative,
     seed_file,
     snapshot_tree,
+    write_harness,
 )
 from benchy.hashing import hash_tree
 from benchy.ids import new_id
@@ -84,24 +85,9 @@ class DockerGroup:
             self.sandbox.put_text(path, content)
 
     def copy_harness(self, source: str | Path, subdir: str = ".") -> None:
-        origin = Path(source) / subdir if subdir not in ("", ".") else Path(source)
-        if not origin.exists():
-            raise SandboxError(f"harness subdirectory not found: {origin}")
         with tempfile.TemporaryDirectory(prefix="benchy-harness-") as tmp:
-            target = Path(tmp)
-            for child in origin.iterdir():
-                if child.name in {
-                    ".git", "__pycache__", ".venv", "node_modules", ".env", ".aws", ".ssh",
-                } or child.name.startswith("id_rsa") or child.suffix.lower() in {".pem", ".key"}:
-                    continue
-                if child.is_dir():
-                    shutil.copytree(
-                        child,
-                        target / child.name,
-                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git"),
-                    )
-                else:
-                    shutil.copy2(child, target / child.name)
+            target = Path(tmp) / "harness"
+            write_harness(Path(source), target, subdir)
             self.sandbox.copy_in(self.harness_dir, str(target))
 
     def install_overlay_runtime(self, source: str | Path) -> None:

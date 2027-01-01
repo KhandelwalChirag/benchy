@@ -37,6 +37,8 @@ def ensure_demo_harness(context: AppContext) -> HarnessRecord:
     agent, record = context.onboarding.start_scan(
         source_id=source.source_id, benchmark_family="terminal-bench"
     )
+    if record.status is ManifestStatus.FROZEN:
+        return record
     if record.status is not ManifestStatus.GATED:
         raise Conflict(
             "the demo harness did not pass its gates: "

@@ -417,7 +417,7 @@ def cmd_run_start(args: argparse.Namespace) -> int:
         "task_ids": tasks,
         "trials_per_task": args.trials,
         "budget": {
-            "max_usd": args.max_usd,
+            "max_usd": None if getattr(args, "token_only", False) else args.max_usd,
             "max_prompt_tokens": args.max_prompt_tokens,
             "max_completion_tokens": args.max_completion_tokens,
             "max_wall_clock_s": args.max_seconds,
@@ -538,7 +538,7 @@ def cmd_run_preflight(args: argparse.Namespace) -> int:
         "task_ids": tasks,
         "trials_per_task": args.trials,
         "budget": {
-            "max_usd": args.max_usd,
+            "max_usd": None if getattr(args, "token_only", False) else args.max_usd,
             "max_prompt_tokens": args.max_prompt_tokens,
             "max_completion_tokens": args.max_completion_tokens,
         },
@@ -1467,6 +1467,18 @@ def cmd_handoff_evaluate(args: argparse.Namespace) -> int:
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return EXIT_USAGE
+        budget = {
+            key: value
+            for key, value in {
+                "max_usd": args.max_usd,
+                "max_prompt_tokens": args.max_prompt_tokens,
+                "max_completion_tokens": args.max_completion_tokens,
+                "max_wall_clock_s": args.max_seconds,
+            }.items()
+            if value is not None
+        }
+        if getattr(args, "token_only", False):
+            budget["max_usd"] = None
         handoff = context.handoff()
         try:
             payload = handoff.evaluate(
@@ -1480,6 +1492,7 @@ def cmd_handoff_evaluate(args: argparse.Namespace) -> int:
                 benchmark_family=args.family,
                 freeze=not args.no_freeze,
                 trials_per_task=args.trials,
+                budget=budget or None,
                 verification_repeats=args.repeats,
                 wait=not args.no_wait,
                 timeout_s=args.timeout,
@@ -1492,17 +1505,15 @@ def cmd_handoff_evaluate(args: argparse.Namespace) -> int:
             _print(payload, True)
         else:
             _print_handoff_run_summary(payload)
-        if "arms" in payload:
-            completed = all(arm["status"] == "COMPLETED" for arm in payload["arms"])
-            return (
-                EXIT_OK
-                if payload["verify"] in {"OK", "PENDING"} and completed
-                else EXIT_FAILED_MEASUREMENT
-            )
-        run = payload["run"]
-        if args.json:
+        if args.no_wait and payload.get("verify") == "PENDING":
             return EXIT_OK
-        return EXIT_OK if run["status"] == "COMPLETED" else EXIT_FAILED_MEASUREMENT
+        if payload.get("verify") != "OK":
+            return EXIT_FAILED_MEASUREMENT
+        if "arms" in payload:
+            arms = payload["arms"]
+            return EXIT_OK if arms and all(_run_exit(arm) == EXIT_OK for arm in arms) else EXIT_FAILED_MEASUREMENT
+        report = (payload.get("report") or {}).get("json")
+        return _run_exit(payload["run"], report)
     finally:
         context.close()
 
@@ -1776,7 +1787,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--trials", type=int, default=1)
     p.add_argument("--repeats", type=int, default=2)
     p.add_argument("--concurrency", type=int, default=2)
-    p.add_argument("--max-usd", type=float, default=5.0)
+    spend = p.add_mutually_exclusive_group()
+    spend.add_argument("--max-usd", type=float, default=5.0)
+    spend.add_argument("--token-only", action="store_true", help="enforce token limits without a USD cap")
     p.add_argument("--max-prompt-tokens", type=int, default=2_000_000)
     p.add_argument("--max-completion-tokens", type=int, default=200_000)
     p.add_argument("--max-seconds", type=int, default=3600)
@@ -1802,7 +1815,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--model", required=True, help="comma-separated model references")
     p.add_argument("--tasks", default="", help="comma-separated subset task ids (default: full)")
     p.add_argument("--trials", type=int, default=1)
-    p.add_argument("--max-usd", type=float, default=5.0)
+    spend = p.add_mutually_exclusive_group()
+    spend.add_argument("--max-usd", type=float, default=5.0)
+    spend.add_argument("--token-only", action="store_true", help="estimate with no USD cap")
     p.add_argument("--max-prompt-tokens", type=int, default=2_000_000)
     p.add_argument("--max-completion-tokens", type=int, default=200_000)
     p.set_defaults(func=cmd_run_preflight)
@@ -2063,6 +2078,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--family", default="terminal-bench", help="harness-family hint for the scan")
     p.add_argument("--trials", type=int, default=1)
     p.add_argument("--repeats", type=int, default=2)
+    spend = p.add_mutually_exclusive_group()
+    spend.add_argument("--max-usd", type=float, help="model spend limit for the benchmark run")
+    spend.add_argument("--token-only", action="store_true", help="enforce token limits without a USD cap")
+    p.add_argument("--max-prompt-tokens", type=int, help="benchmark run prompt token limit")
+    p.add_argument("--max-completion-tokens", type=int, help="benchmark run completion token limit")
+    p.add_argument("--max-seconds", type=int, help="benchmark run wall-clock budget in seconds")
     p.add_argument("--timeout", type=float, default=600.0)
     p.add_argument("--no-freeze", action="store_true")
     p.add_argument("--no-wait", action="store_true")

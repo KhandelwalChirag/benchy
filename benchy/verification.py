@@ -13,15 +13,17 @@ import fnmatch
 import json
 import subprocess
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from benchy.config import Settings
 from benchy.domain import TaskDef
 from benchy.execution.base import LocalGroup, safe_relative
 from benchy.execution.factory import GroupManager
 from benchy.hashing import hash_tree, now, sha256_text
+from benchy.lease_watch import watch_lease
 from benchy.states import FailureClass, Verdict
 from benchy.store import Store
 
@@ -466,6 +468,7 @@ class VerificationService:
         manifest_hash: str = "",
         flaky_sequence: Optional[list[str]] = None,
         timeout_s: int | None = None,
+        lease_valid: Callable[[], bool] | None = None,
     ) -> VerificationOutcome:
         artifacts = artifacts or {}
         verification = task.verification or {}
@@ -499,6 +502,13 @@ class VerificationService:
 
         for index in range(1, max(1, repeats) + 1):
             started = time.time()
+            if lease_valid is not None and not lease_valid():
+                results.append(RepeatResult(
+                    repeat=index, verdict=Verdict.ERROR, exit_code=1,
+                    output="verifier cancelled after lease revocation", duration_s=0,
+                    command=command, detail=f"mode={mode}",
+                ))
+                continue
             if setup_error:
                 results.append(
                     RepeatResult(
@@ -598,29 +608,46 @@ class VerificationService:
                     except Exception:
                         pass
                 try:
-                    result = group.exec(
-                        command,
-                        cwd=workdir if verifier_build else group.workspace,
-                        timeout=timeout,
-                        env={},
-                        stdin_closed=True,
+                    watcher = (
+                        watch_lease(lease_valid, lambda: group, self.groups.destroy)
+                        if lease_valid is not None else nullcontext()
                     )
+                    with watcher:
+                        result = group.exec(
+                            command,
+                            cwd=workdir if verifier_build else group.workspace,
+                            timeout=timeout,
+                            env={},
+                            stdin_closed=True,
+                        )
                     output = result.stdout + (("\n" + result.stderr) if result.stderr else "")
                     exit_code = result.exit_code
+                    execution_error = bool(
+                        result.timed_out or getattr(result, "oom_killed", False)
+                        or (lease_valid is not None and not lease_valid())
+                    )
+                    if execution_error:
+                        output += "\nverifier execution timed out or was killed"
                 except Exception as exc:  # timeout/OOM/destroyed
                     output = f"verifier execution failed: {exc}"
                     exit_code = 124
+                    execution_error = True
                 verdict_file = verification.get("verdict_file") or verification.get("reward_file")
                 verdict: Optional[Verdict] = None
-                if verdict_file:
+                if verdict_file and not execution_error:
                     try:
                         if group.exists(str(verdict_file)):
                             verdict = _parse_verdict_file(group.get_text(str(verdict_file)))
                     except Exception:
                         verdict = None
-                if verdict is None:
+                if execution_error:
+                    verdict = Verdict.ERROR
+                elif verdict_file and verdict is None:
+                    verdict = Verdict.ERROR
+                    output += "\nverifier did not produce a valid verdict file"
+                elif verdict is None:
                     verdict = Verdict.PASS if exit_code == 0 else Verdict.FAIL
-                if flaky_sequence:
+                if flaky_sequence and verdict is not Verdict.ERROR:
                     override = flaky_sequence[(index - 1) % len(flaky_sequence)]
                     verdict = Verdict(override)
                     output += f"\n[planted verifier instability: repeat {index} -> {override}]"
@@ -644,6 +671,12 @@ class VerificationService:
                         environment_digest = group.tree_hash()
                     except Exception:
                         environment_digest = ""
+            except Exception as exc:  # setup/copy failures are infrastructure
+                results.append(RepeatResult(
+                    repeat=index, verdict=Verdict.ERROR, exit_code=1,
+                    output=f"verifier preparation failed: {type(exc).__name__}: {exc}",
+                    duration_s=time.time() - started, command=command, detail=f"mode={mode}",
+                ))
             finally:
                 self.groups.destroy(group)
 
@@ -652,6 +685,17 @@ class VerificationService:
         fails = sum(1 for verdict in verdicts if verdict is Verdict.FAIL)
         errors = sum(1 for verdict in verdicts if verdict is Verdict.ERROR)
         confidence = f"{passes}/{len(verdicts)} PASS"
+        if Verdict.ERROR in verdicts and not {Verdict.PASS, Verdict.FAIL}.issubset(verdicts):
+            return VerificationOutcome(
+                verdict=None,
+                failure_class=FailureClass.INFRA_ENV,
+                excluded=True,
+                confidence=confidence,
+                repeats=results,
+                tampered=tampered,
+                environment_digest=environment_digest,
+                detail="verifier infrastructure failed to produce a judgement",
+            )
         if len(set(verdicts)) > 1:
             return VerificationOutcome(
                 verdict=None,

@@ -308,7 +308,7 @@ Manual checklist before launch (not automated):
 | `install-wsl-parity` | master push/PR/nightly | WSL contract on Linux |
 | `launch-gate` | master push/PR/nightly | upgrade, performance, accessibility, installer contracts |
 | `security` | master push/PR/nightly | `uv lock --check`, offline `scripts/security_audit.py`, baseline auth/security/egress/dependency tests, live `pip-audit` |
-| `release-artifacts` | master push/PR/nightly | wheel/sdist + checksums + SBOM, then clean wheel install and `benchy doctor` |
+| `release-artifacts` | master push/PR/nightly | wheel/sdist + checksums + SBOM, then separate clean installs and Docker demo, offline verify, and dashboard asset checks |
 | `provider` | nightly | provider conformance; live Modal only with secrets |
 | `agent-eval` | nightly | deterministic demo/agent path with the fake model |
 | `harness-matrix` | nightly | real harness E2E matrix; every evidence bundle verified |

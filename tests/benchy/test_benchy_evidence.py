@@ -8,7 +8,7 @@ from benchy.hashing import canonical_json, sha256_bytes, sha256_json
 
 
 def test_bundle_verifies_and_contains_repeats_and_cost_truth(context, run_factory):
-    run = run_factory(models=["mystery-model"], tasks=["write-greeting"])
+    run = run_factory(models=["mystery-model"], tasks=["write-greeting"], budget={"max_usd": None})
     context.worker.drain(timeout_s=40)
     final = context.store.get_run(run.run_id)
     bundle = Path(final.recovery["bundle"]["path"])
@@ -169,7 +169,7 @@ def test_retried_trial_keeps_one_name_per_artifact(context, run_factory, monkeyp
 
 
 def test_unknown_price_never_renders_known_zero(context, run_factory):
-    run = run_factory(models=["mystery-model"], tasks=["write-greeting"])
+    run = run_factory(models=["mystery-model"], tasks=["write-greeting"], budget={"max_usd": None})
     context.worker.drain(timeout_s=40)
     report = context.store.get_report(run.run_id)["json"]
     md = context.store.get_report(run.run_id)["md"]

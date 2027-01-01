@@ -957,6 +957,34 @@ def test_cli_handoff_run_default_prints_only_human_lines(monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out) == payload
 
 
+@pytest.mark.parametrize("output_flags", [[], ["--json"]])
+@pytest.mark.parametrize("status,verify,totals,no_wait,expected", [
+    ("FAILED", "FAIL", {}, False, 1),
+    ("COMPLETED", "FAIL", {"passed": 1}, False, 1),
+    ("COMPLETED", "OK", {"excluded": 1}, False, 1),
+    ("COMPLETED", "OK", {"failed": 1}, False, 1),
+    ("COMPLETED", "OK", {"passed": 1}, False, 0),
+    ("QUEUED", "PENDING", {}, True, 0),
+    ("QUEUED", "PENDING", {}, False, 1),
+])
+def test_handoff_exit_depends_on_result_not_output_format(
+    monkeypatch, output_flags, status, verify, totals, no_wait, expected,
+):
+    payload = {
+        "harness": {"manifest_id": "harn_x", "status": "frozen"},
+        "run": {"run_id": "run_x", "status": status, "totals": totals},
+        "verify": verify,
+    }
+    context = type("Context", (), {
+        "handoff": lambda self: type("Handoff", (), {"evaluate": lambda self, **kwargs: payload})(),
+        "close": lambda self: None,
+    })()
+    monkeypatch.setattr("benchy.cli._local_context", lambda args: context)
+    flags = ["--no-wait"] if no_wait else []
+    assert main(["handoff", "evaluate", "--repo", "fixture://demo-harness", "--model", "fixture-model",
+                 *flags, *output_flags]) == expected
+
+
 def test_handoff_evaluate_blocked_exits_4(context, git_repo, monkeypatch, capsys):
     from benchy import cli
 
@@ -1007,7 +1035,7 @@ def test_handoff_arm_cli_parsing_keeps_double_colon_model_refs(monkeypatch, caps
         def evaluate(self, **kwargs):
             captured.update(kwargs)
             return {"run": {"run_id": "run_x", "status": "COMPLETED", "totals": {}},
-                    "harness": {"manifest_id": "harn_x", "status": "frozen"}}
+                    "harness": {"manifest_id": "harn_x", "status": "frozen"}, "verify": "OK"}
 
     class FakeContext:
         def handoff(self):

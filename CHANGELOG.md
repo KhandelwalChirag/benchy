@@ -8,10 +8,9 @@ All notable changes to this project are documented here.
 are built and installed in a clean virtualenv, but they are **unsigned and
 unpublished**. Tagging `v2.1.0` and publishing release notes to a public host are
 blocked on OSS-008 (public install/package-name decision) and OSS-009 (public
-repository/site). GitHub Actions CI was not executed from this host; local gates
-are green. There is still **no real coding-agent PASS**: OSS-004 is blocked on
-model quality, so the fixture demo and the real-agent FAIL runs are the only
-evidence in this release.
+repository/site). See [progress](docs/PROGRESS.md) and [local release readiness](docs/LOCAL-RELEASE-READINESS.md)
+for the current local checks and recorded real-agent canaries. GitHub Actions
+results must be verified on the commit selected for release.
 
 ### Added
 - **Security baseline (OSS-011)** — `SECURITY.md`, dependency audit

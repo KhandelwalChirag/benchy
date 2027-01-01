@@ -98,7 +98,9 @@ class HandoffService:
             subdir=subdir,
         )
         agent_run, record = self.context.onboarding.start_scan(
-            source_id=source.source_id, benchmark_family=benchmark_family
+            source_id=source.source_id,
+            benchmark_family=benchmark_family,
+            assistant="deterministic" if (budget or {}).get("max_usd") == 0 else None,
         )
         if record.status not in {ManifestStatus.GATED, ManifestStatus.FROZEN}:
             raise self._blocked_verdict(record)
