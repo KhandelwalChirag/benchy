@@ -3,7 +3,7 @@
  * The API is the only backend; nothing here talks to Docker or a database.
  */
 
-import { trialKind, KIND_LABEL, rotor, bindRotor, ghostRotor, verdictStrip, durationChart, gantt, meter, scoreTrend, dumbbell } from "./charts.js";
+import { trialKind, KIND_LABEL, rotor, bindRotor, ghostRotor, verdictStrip, durationChart, gantt, meter, scoreTrend, pairTasks, pairedTotals, compareChart } from "./charts.js";
 
 const API = "/api/v1";
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -161,9 +161,16 @@ const relTime = (ts) => {
 const clock = (ts) => new Date(Number(ts || 0) * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const dateTime = (ts) => ts ? new Date(Number(ts) * 1000).toLocaleString() : "—";
 
+/* API enums (VERIFIER_UNSTABLE, run.finished, pass) as words in sentence case. */
+function human(value) {
+  let text = String(value ?? "").replace(/[_.]+/g, " ").trim();
+  if (text === text.toUpperCase()) text = text.toLowerCase();
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 function badge(status) {
   const s = String(status || "unknown").toLowerCase();
-  return `<span class="badge ${esc(s)}"><span>${esc(status || "unknown")}</span></span>`;
+  return `<span class="badge ${esc(s)}"><span>${esc(human(status || "unknown"))}</span></span>`;
 }
 
 function trialClass(t) {
@@ -670,11 +677,11 @@ function latestEventText(events, status = "") {
   if (!event) return "No events recorded yet.";
   const parts = [];
   if (event.trial_id) parts.push(short(event.trial_id, 12));
-  parts.push(event.kind);
+  parts.push(human(event.kind));
   const data = event.data || {};
-  if (data.to) parts.push(`→ ${data.to}`);
-  else if (data.status) parts.push(`→ ${data.status}`);
-  else if (data.verdict) parts.push(`→ ${data.verdict}`);
+  if (data.to) parts.push(`→ ${human(data.to)}`);
+  else if (data.status) parts.push(`→ ${human(data.status)}`);
+  else if (data.verdict) parts.push(`→ ${human(data.verdict)}`);
   else if (data.message) parts.push(`· ${String(data.message).slice(0, 120)}`);
   else if (data.reason) parts.push(`· ${String(data.reason).slice(0, 120)}`);
   else if (data.type) parts.push(`· ${data.type}`);
@@ -727,7 +734,7 @@ async function renderHome() {
     : "";
 
   app.innerHTML = focus ? `
-    <header class="stage-heading">
+    <header class="stage-heading overview-heading">
       <h1 id="workspace-title">${active.length ? "Live run" : "Latest run"}</h1>
       <p class="stage-subheading">${esc(focus.harness?.name || "Evaluation")}<span aria-hidden="true">·</span>${esc(benchmarkName(focus))}<span aria-hidden="true">·</span>${esc(modelNames(focus))}<span aria-hidden="true">·</span>${badge(focus.status)}</p>
     </header>
@@ -745,9 +752,7 @@ async function renderHome() {
         <div><dt>Finished</dt><dd>${fmtNum(runClockValues(focus, focusTrials).done)}<small>of ${fmtNum(focusTrials.length)} trials</small></dd></div>
       </dl>
     </section>
-    <div class="now-line ${RUN_ACTIVE.has(focus.status) ? "live" : ""} mt-16"><i aria-hidden="true"></i><span>${esc(latestEventText(focusEvents, focus.status))}</span></div>
-    ${statusStrip(health, active.length)}
-    ${trend ? `<div class="workspace-layout">${scoreTrend(trend.runs, trend.label, (run) => relTime(run.created_at))}</div>` : ""}
+    ${RUN_ACTIVE.has(focus.status) ? `<div class="now-line live mt-8"><i aria-hidden="true"></i><span>${esc(latestEventText(focusEvents, focus.status))}</span></div>` : ""}
     <div class="workspace-layout">
       <section aria-labelledby="workspace-runs-title">
         <div class="workspace-section-head">
@@ -756,11 +761,13 @@ async function renderHome() {
         </div>
         ${runListHeader()}${[...active, ...recent].slice(0, 8).map(runRow).join("")}
       </section>
+    </div>
+    ${trend ? `<div class="workspace-layout">${scoreTrend(trend.runs, trend.label, (run) => relTime(run.created_at))}</div>` : ""}
+    ${statusStrip(health, active.length)}
       <details class="workspace-system" ${systemOpen ? "open" : ""}>
         <summary>System health</summary>
         <div id="system-panel">${renderSystemPanel()}</div>
       </details>
-    </div>
     ${alert}
   ` : `
     <section class="first-run" aria-labelledby="workspace-title">
@@ -1068,7 +1075,7 @@ function runStatusSentence(run) {
     COMPLETED: "Run completed. Evidence and report are available below.",
     FAILED: "Run failed. Inspect the timeline and Guardian issues.",
     CANCELLED: "Run cancelled. Non-terminal trials are excluded with reasons.",
-  }[run.status] || `Run status ${run.status}.`;
+  }[run.status] || `Run status: ${human(run.status)}.`;
 }
 
 function runIssueSummary(run) {
@@ -1092,7 +1099,7 @@ function runIssueSummary(run) {
   if (missingEvidence) issues.push(["warn", `${missingEvidence} terminal trial(s) have no evidence reference.`]);
   const guardianMessages = guardian.map((signal) => ({
     level: signal.level || "info",
-    text: `${signal.code || "guardian"}${signal.task_id ? ` · ${signal.task_id}` : ""}${signal.trial_id ? ` · ${short(signal.trial_id, 14)}` : ""} — ${signal.detail || ""}`,
+    text: `${human(signal.code || "guardian")}${signal.task_id ? ` · ${signal.task_id}` : ""}${signal.trial_id ? ` · ${short(signal.trial_id, 14)}` : ""} — ${signal.detail || ""}`,
   }));
   if (guardianProposal) guardianMessages.push({ level: "info", text: `Guardian proposal: ${guardianProposal.summary || guardianProposal.kind || guardianProposal.proposal_id || "review required"}` });
   return { issues, guardianMessages, retries, unstable, unknown, excluded, guardianProposal };
@@ -1333,8 +1340,8 @@ function viewTrialsTable(overview = false) {
         const failure = trial.failure_class !== "NONE" ? trial.failure_class : "";
         return `<tr>
           <td><button type="button" class="table-open" data-trial="${esc(trial.trial_id)}">${esc(trial.task_id)}</button><small>${esc(trial.model_id)}</small><small class="trial-compact">${fmtNum(trial.attempts)} ${trial.attempts === 1 ? "attempt" : "attempts"}${trial.duration_s ? ` · ${fmtDuration(trial.duration_s)}` : ""}${overview ? "" : ` · ${fmtCost(trial.cost_usd, trial.cost_status, priceKnown(trial))}`}</small></td>
-          <td>${badge(verdict)}${failure ? `<small>${esc(failure.replaceAll("_", " ").toLowerCase())}</small>` : ""}</td>
-          <td class="nowrap">${esc(trial.verification?.confidence || "—")}</td>
+          <td>${badge(verdict)}${failure ? `<small>${esc(human(failure))}</small>` : ""}</td>
+          <td class="nowrap">${esc(human(trial.verification?.confidence || "—"))}</td>
           <td class="right trial-wide">${fmtNum(trial.attempts)}</td>
           <td class="right nowrap trial-wide">${fmtDuration(trial.duration_s)}</td>
           ${overview ? "" : `<td class="right nowrap trial-wide">${fmtCost(trial.cost_usd, trial.cost_status, priceKnown(trial))}</td>`}
@@ -1361,15 +1368,15 @@ function viewTimeline(limit = 200) {
     const d = e.data || {};
     let msg = "";
     let cls = "";
-    if (e.kind === "trial.state") msg = `<span class="k">${esc(d.from)}</span> → <span class="k">${esc(d.to)}</span>${d.verdict ? ` · ${esc(d.verdict)}` : ""}${d.reason ? ` · ${esc(String(d.reason).slice(0, 160))}` : ""}`;
-    else if (e.kind === "trial.result") { msg = `verdict=${esc(d.verdict || "none")} class=${esc(d.failure_class || "NONE")}${d.excluded ? " · excluded" : ""}`; cls = d.verdict === "PASS" ? "s" : d.verdict === "FAIL" ? "e" : ""; }
-    else if (e.kind === "gateway.call") msg = `model call · ${esc(d.model || "")} · ${d.prompt_tokens || 0}+${d.completion_tokens || 0} tok · ${fmtCost(d.cost_usd, d.cost_status, d.price_known !== false)} · HTTP ${d.status || 200}`;
-    else if (e.kind === "verifier.repeat") { msg = `verifier ${d.repeat}: ${esc(d.verdict)} · ${fmtDuration(d.duration_s)}`; cls = d.verdict === "PASS" ? "s" : "e"; }
-    else if (e.kind === "verifier.unstable") { msg = `VERIFIER_UNSTABLE · ${esc(d.confidence || "")} · trial excluded, not a model loss`; cls = "e"; }
-    else if (e.kind.startsWith("action.")) { msg = `<span class="a">${esc((d.type || ""))}</span> · ${esc(d.reason || "")}`; cls = "a"; }
+    if (e.kind === "trial.state") msg = `<span class="k">${esc(human(d.from))}</span> → <span class="k">${esc(human(d.to))}</span>${d.verdict ? ` · ${esc(human(d.verdict))}` : ""}${d.reason ? ` · ${esc(String(d.reason).slice(0, 160))}` : ""}`;
+    else if (e.kind === "trial.result") { msg = `Verdict: ${esc(human(d.verdict || "none"))} · failure class: ${esc(human(d.failure_class || "none"))}${d.excluded ? " · excluded" : ""}`; cls = d.verdict === "PASS" ? "s" : d.verdict === "FAIL" ? "e" : ""; }
+    else if (e.kind === "gateway.call") msg = `Model call · ${esc(d.model || "")} · ${d.prompt_tokens || 0}+${d.completion_tokens || 0} tok · ${fmtCost(d.cost_usd, d.cost_status, d.price_known !== false)} · HTTP ${d.status || 200}`;
+    else if (e.kind === "verifier.repeat") { msg = `Verifier repeat ${d.repeat}: ${esc(human(d.verdict))} · ${fmtDuration(d.duration_s)}`; cls = d.verdict === "PASS" ? "s" : "e"; }
+    else if (e.kind === "verifier.unstable") { msg = `Verifier unstable · ${esc(d.confidence || "")} · trial excluded, not a model loss`; cls = "e"; }
+    else if (e.kind.startsWith("action.")) { msg = `<span class="a">${esc(human(d.type || ""))}</span> · ${esc(d.reason || "")}`; cls = "a"; }
     else if (e.kind === "sandbox.oom") { msg = `OOM detected · ${esc(d.reason || "")}`; cls = "e"; }
     else if (e.kind === "budget.killed") { msg = `budget killed · ${esc(d.reason || "")}`; cls = "e"; }
-    else if (e.kind === "run.finished") { msg = `run finished · ${esc(d.status)}`; cls = "s"; }
+    else if (e.kind === "run.finished") { msg = `Run finished · ${esc(human(d.status))}`; cls = "s"; }
     else if (d.reason || d.message) msg = esc(String(d.reason || d.message).slice(0, 220));
     const label = labels[e.kind] || e.kind.replaceAll(/[._]/g, " ");
     const task = taskNames.get(e.trial_id);
@@ -1394,7 +1401,7 @@ function viewTerminalLarge() {
       <div class="thead"><span>${esc(state.selectedTrial || "select a trial")} · agent stdout</span><div class="term-toolbar"><button data-terminal-copy>copy</button><button data-term-select>select trial</button></div></div>
       <div class="tbody" id="term-body" style="max-height:560px">${renderTerminalText()}</div>
     </div>
-    <div class="panel"><div class="panel-head"><strong class="small">Trials</strong><span class="muted tiny">${state.trials.length}</span></div><div class="choice-list term-list">${state.trials.map((t) => `<button type="button" class="choice-card ${t.trial_id === state.selectedTrial ? "selected" : ""}" aria-pressed="${t.trial_id === state.selectedTrial}" data-term-pick="${esc(t.trial_id)}"><span class="choice-body"><span class="choice-title">${esc(t.task_id)}</span><span class="choice-meta">${esc(t.state)} · ${esc(t.model_id)}</span></span></button>`).join("")}</div></div>
+    <div class="panel"><div class="panel-head"><strong class="small">Trials</strong><span class="muted tiny">${state.trials.length}</span></div><div class="choice-list term-list">${state.trials.map((t) => `<button type="button" class="choice-card ${t.trial_id === state.selectedTrial ? "selected" : ""}" aria-pressed="${t.trial_id === state.selectedTrial}" data-term-pick="${esc(t.trial_id)}"><span class="choice-body"><span class="choice-title">${esc(t.task_id)}</span><span class="choice-meta">${esc(human(t.state))} · ${esc(t.model_id)}</span></span></button>`).join("")}</div></div>
   </div>`;
 }
 
@@ -1563,7 +1570,7 @@ function bindRunTab() {
 
 async function pickTrial() {
   if (!state.trials.length) return;
-  const options = state.trials.map((t) => `<option value="${esc(t.trial_id)}" ${t.trial_id === state.selectedTrial ? "selected" : ""}>${esc(t.task_id)} · ${esc(t.state)} · ${esc(t.model_id)}</option>`).join("");
+  const options = state.trials.map((t) => `<option value="${esc(t.trial_id)}" ${t.trial_id === state.selectedTrial ? "selected" : ""}>${esc(t.task_id)} · ${esc(human(t.state))} · ${esc(t.model_id)}</option>`).join("");
   const result = await modal({ title: "Select a trial", body: `<select id="trial-select" aria-label="Trial">${options}</select>`, confirm: "Open", collect: true });
   if (result) {
     const value = result.values?.["trial-select"];
@@ -1774,8 +1781,8 @@ function drawerBody(t, tab) {
   const attempts = d.attempts_detail || [];
   if (tab === "overview") {
     return `<div class="grid cols-2">
-      <div class="card"><div class="kicker">State</div><div class="stat-value" style="font-size:18px">${esc(d.state)}</div><div class="muted small mt-8">${d.excluded ? "Excluded: " + esc(d.exclude_reason) : d.failure_class !== "NONE" ? "Failure class: " + esc(d.failure_class) : "No failure recorded"}</div>
-        ${d.verdict ? `<div class="mt-12">${badge(d.verdict)} <span class="muted small">${esc(v.confidence || "")}</span></div>` : ""}
+      <div class="card"><div class="kicker">State</div><div class="stat-value" style="font-size:18px">${esc(human(d.state))}</div><div class="muted small mt-8">${d.excluded ? "Excluded: " + esc(d.exclude_reason) : d.failure_class !== "NONE" ? "Failure class: " + esc(human(d.failure_class)) : "No failure recorded"}</div>
+        ${d.verdict ? `<div class="mt-12">${badge(d.verdict)} <span class="muted small">${esc(human(v.confidence || ""))}</span></div>` : ""}
         ${["VERDICT", "DEAD"].includes(d.state) ? `<button class="btn btn-small mt-12" data-retry-trial>Retry trial</button>` : ""}
         <button class="btn btn-small mt-8" data-drawer-ask>Ask assistant</button>
         <div class="muted tiny mt-6">Diagnosis is proposal-only; approving a repair uses the run-actions API.</div>
@@ -1799,8 +1806,8 @@ function drawerBody(t, tab) {
   if (tab === "transcript") return `<div id="transcript-host"><div class="loading-line"><span class="spinner"></span> loading transcript</div></div>`;
   if (tab === "verifier") {
     const reps = v.repeats || [];
-    return `<div class="notice ${v.failure_class === "VERIFIER_UNSTABLE" ? "danger" : v.verdict === "PASS" ? "ok" : "warn"} mb-16"><div><strong>${esc(v.failure_class || "verification")}</strong> · confidence ${esc(v.confidence || "—")} · ${reps.length} repeat(s) on identical artifacts${v.excluded ? " · excluded from the denominator" : ""}</div></div>
-      ${reps.length ? reps.map((r) => `<div class="card mb-8"><div class="flex between center"><div><span class="badge ${r.verdict === "PASS" ? "pass" : "fail"}">${esc(r.verdict)}</span> <span class="muted small">repeat ${r.repeat} · exit ${r.exit_code} · ${fmtDuration(r.duration_s)}</span></div><span class="mono tiny">${esc(r.command)}</span></div><pre class="codeblock mt-8" style="max-height:260px">${esc(r.output || "")}</pre></div>`).join("") : `<div class="empty"><h3>No verifier runs</h3><p>The trial did not reach verification.</p></div>`}`;
+    return `<div class="notice ${v.failure_class === "VERIFIER_UNSTABLE" ? "danger" : v.verdict === "PASS" ? "ok" : "warn"} mb-16"><div><strong>${esc(human(v.failure_class && v.failure_class !== "NONE" ? v.failure_class : "verification"))}</strong> · confidence ${esc(human(v.confidence || "—"))} · ${reps.length} repeat(s) on identical artifacts${v.excluded ? " · excluded from the denominator" : ""}</div></div>
+      ${reps.length ? reps.map((r) => `<div class="card mb-8"><div class="flex between center"><div><span class="badge ${r.verdict === "PASS" ? "pass" : "fail"}">${esc(human(r.verdict))}</span> <span class="muted small">repeat ${r.repeat} · exit ${r.exit_code} · ${fmtDuration(r.duration_s)}</span></div><span class="mono tiny">${esc(r.command)}</span></div><pre class="codeblock mt-8" style="max-height:260px">${esc(r.output || "")}</pre></div>`).join("") : `<div class="empty"><h3>No verifier runs</h3><p>The trial did not reach verification.</p></div>`}`;
   }
   if (tab === "files") {
     const arts = d.artifact_index || [];
@@ -1813,8 +1820,8 @@ function drawerBody(t, tab) {
     return `<div class="kicker">Checkpoint inventory</div><div class="card-sub">Latest checkpoint for this trial, plus the full run inventory via the handoff endpoint.</div><div id="trial-checkpoint-host" class="mt-12"><div class="loading-line"><span class="spinner"></span> loading checkpoints</div></div>`;
   }
   if (tab === "recovery") {
-    return `<div class="kicker">Attempts</div>${attempts.length ? `<div class="panel flush mt-8"><table><thead><tr><th>#</th><th>State</th><th>Class</th><th>Reason</th><th>Started</th></tr></thead><tbody>${attempts.map((a) => `<tr><td class="mono">${a.attempt}</td><td>${badge(a.state)}</td><td class="mono tiny">${esc(a.failure_class)}</td><td class="small">${esc(String(a.reason || "").slice(0, 160))}</td><td class="mono tiny">${dateTime(a.started_at)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="muted small mt-8">No attempts.</div>`}
-      <div class="kicker mt-24">Actions</div>${(d.actions || []).length ? d.actions.map((a) => `<div class="card mt-8"><div class="flex between"><span class="mono tiny">${esc(a.type)}</span><span class="badge ${a.status === "SUCCEEDED" ? "pass" : "warn"}">${esc(a.status)}</span></div><div class="small muted mt-4">${esc(a.reason)}</div></div>`).join("") : `<div class="muted small mt-8">No actions.</div>`}
+    return `<div class="kicker">Attempts</div>${attempts.length ? `<div class="panel flush mt-8"><table><thead><tr><th>#</th><th>State</th><th>Class</th><th>Reason</th><th>Started</th></tr></thead><tbody>${attempts.map((a) => `<tr><td class="mono">${a.attempt}</td><td>${badge(a.state)}</td><td class="small">${esc(human(a.failure_class))}</td><td class="small">${esc(String(a.reason || "").slice(0, 160))}</td><td class="mono tiny">${dateTime(a.started_at)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="muted small mt-8">No attempts.</div>`}
+      <div class="kicker mt-24">Actions</div>${(d.actions || []).length ? d.actions.map((a) => `<div class="card mt-8"><div class="flex between"><span class="small">${esc(human(a.type))}</span>${badge(a.status)}</div><div class="small muted mt-4">${esc(a.reason)}</div></div>`).join("") : `<div class="muted small mt-8">No actions.</div>`}
       <div class="kicker mt-24">Checkpoint</div>${d.checkpoint ? `<div class="card mt-8"><div class="small"><div class="flex between"><span class="muted">id</span><span class="hash">${esc(d.checkpoint.checkpoint_id)}</span></div><div class="flex between mt-4"><span class="muted">kind</span><span class="mono">${esc(d.checkpoint.kind)}</span></div><div class="flex between mt-4"><span class="muted">resume</span><span class="mono">${esc(d.checkpoint.resume_mode)}</span></div></div><button class="btn btn-small mt-12" data-drawer-cp-preview>Preview restore</button><div class="muted tiny mt-8">Read-only validation; applying a restore is not exposed by the API in v2.</div></div>` : `<div class="muted small mt-8">No checkpoint.</div>`}
       <div class="kicker mt-24">Repair</div><button class="btn btn-small mt-8" data-drawer-repair>Run guardian repair</button><div class="muted tiny mt-8">Executes proposed or approved run-level repair actions. Recipe patches remain review-only.</div>`;
   }
@@ -1904,7 +1911,7 @@ function incidentEvidenceView(incident) {
     <div class="card mt-12"><div class="kicker">Bounded context summary</div>
       <div class="small mt-8"><div class="flex between gap-8"><span class="muted">trials</span><span class="mono">${fmtNum(summary.trials || 0)}</span></div>
         <div class="flex between gap-8 mt-4"><span class="muted">terminal / scored / excluded</span><span class="mono">${fmtNum(summary.terminal || 0)} / ${fmtNum(summary.scored || 0)} / ${fmtNum(summary.excluded || 0)}</span></div>
-        <div class="flex between gap-8 mt-4"><span class="muted">failure classes</span><span class="mono tiny">${esc(Object.keys(summary.failure_classes || {}).join(", ") || "none")}</span></div>
+        <div class="flex between gap-8 mt-4"><span class="muted">failure classes</span><span class="mono tiny">${esc(Object.keys(summary.failure_classes || {}).map(human).join(", ") || "None")}</span></div>
         <div class="flex between gap-8 mt-4"><span class="muted">guardian codes</span><span class="mono tiny">${esc((summary.guardian_codes || []).join(", ") || "none")}</span></div>
         <div class="flex between gap-8 mt-4"><span class="muted">issue codes</span><span class="mono tiny">${esc((summary.issue_codes || []).join(", ") || "none")}</span></div>
         <div class="flex between gap-8 mt-4"><span class="muted">event kinds</span><span class="mono tiny">${esc((summary.event_kinds || []).join(", ") || "none")}</span></div></div>
@@ -3732,7 +3739,7 @@ function setupSessionBody(session) {
   return `<div class="setup-layout">
     <div class="setup-main">
       <div class="card">
-        <div class="flex between center wrap gap-8"><div><div class="kicker">Status</div><div class="card-title">${esc(session.status)}</div></div>${session.run_id ? `<a class="btn btn-primary btn-small" href="#/runs/${encodeURIComponent(session.run_id)}">Open run →</a>` : ""}</div>
+        <div class="flex between center wrap gap-8"><div><div class="kicker">Status</div><div class="card-title">${esc(human(session.status))}</div></div>${session.run_id ? `<a class="btn btn-primary btn-small" href="#/runs/${encodeURIComponent(session.run_id)}">Open run →</a>` : ""}</div>
         <div class="small mt-12">
           <div class="flex between gap-8"><span class="muted">repo</span><span class="mono tiny truncate">${esc(session.repo?.repo_url || "")}</span></div>
           <div class="flex between gap-8 mt-4"><span class="muted">commit</span><span class="mono tiny">${esc(session.repo?.resolved_commit || session.repo?.commit || "HEAD")}</span></div>
@@ -3854,7 +3861,7 @@ async function renderHandoff() {
       <div class="page-head"><div><h1>Evaluation running</h1><div class="sub">The run continues in the worker if you leave this page. Progress is polled from the run API.</div></div></div>
       <div class="panel panel-body" style="max-width:760px;margin:0 auto">
         <div class="flex between center wrap gap-8"><div><div class="kicker">${esc(h.stage || "working")}</div><div class="card-title">${esc(result?.harness?.name || h.repoUrl || "repository")}</div></div>${run ? badge(run.status) : '<span class="spinner"></span>'}</div>
-        ${run ? `<div class="stat-value mono mt-16">${progress.done}<span class="faint">/${progress.total || "?"}</span></div><div class="stat-label">${progress.pct}% terminal · ${esc(run.status)}</div><div class="confidence mt-8"><div class="bar"><i style="width:${progress.pct}%"></i></div></div>` : `<div class="loading-line mt-16"><span class="spinner"></span> cloning the exact commit and running the nine onboarding gates</div>`}
+        ${run ? `<div class="stat-value mono mt-16">${progress.done}<span class="faint">/${progress.total || "?"}</span></div><div class="stat-label">${progress.pct}% finished · ${esc(human(run.status))}</div><div class="confidence mt-8"><div class="bar"><i style="width:${progress.pct}%"></i></div></div>` : `<div class="loading-line mt-16"><span class="spinner"></span> cloning the exact commit and running the nine onboarding gates</div>`}
         <div class="flex gap-8 mt-16 wrap">${run ? `<a class="btn btn-small btn-primary" href="#/runs/${encodeURIComponent(run.run_id)}">Open run</a>` : ""}<a class="btn btn-small" href="#/">Overview</a></div>
         ${h.error ? `<div class="notice danger mt-12"><div>${esc(h.error)}</div></div>` : ""}
       </div>`;
@@ -4407,7 +4414,7 @@ async function showHarness(id) {
 function proposalCard(p) {
   const pending = p.status === "PROPOSED";
   return `<div class="card">
-    <div class="flex between center wrap gap-8"><div><div class="kicker">${esc(p.kind)}</div><div class="card-sub mono tiny">${esc(p.proposal_id)} · agent ${esc(p.agent_run_id)}</div></div><div class="flex gap-6 wrap">${badge(p.status)}<span class="badge plain">${Math.round((p.confidence || 0) * 100)}% confidence</span></div></div>
+    <div class="flex between center wrap gap-8"><div><div class="kicker">${esc(human(p.kind))}</div><div class="card-sub mono tiny">${esc(p.proposal_id)} · agent ${esc(p.agent_run_id)}</div></div><div class="flex gap-6 wrap">${badge(p.status)}<span class="badge plain">${Math.round((p.confidence || 0) * 100)}% confidence</span></div></div>
     ${(p.unresolved || []).length ? `<div class="notice warn mt-12"><div>${p.unresolved.map(esc).join("<br/>")}</div></div>` : ""}
     <details class="mt-12"><summary class="muted small">Proposal payload</summary><pre class="codeblock mt-8" style="max-height:300px">${esc(JSON.stringify(p.payload || {}, null, 2))}</pre></details>
     ${(p.evidence || []).length ? `<div class="muted tiny mt-8">Evidence refs: ${p.evidence.map(esc).join(", ")}</div>` : ""}
@@ -4451,7 +4458,7 @@ async function renderAgents() {
     ${proposals.length ? `<div class="grid cols-2">${proposals.map(proposalCard).join("")}</div>` : `<div class="empty"><h3>No proposals yet</h3><p>Onboarding a repo records a HARNESS_MANIFEST proposal. Agent traces and proposals appear here.</p><a class="btn" href="#/onboard">Onboard a repo</a></div>`}
 
     <div class="section-head"><h2>Agent runs</h2></div>
-    ${data.items.length ? `<div class="panel flush"><div class="table-wrap"><table><thead><tr><th>Agent run</th><th>Kind</th><th>Status</th><th>Steps</th><th>Tokens</th><th>Cost</th><th>Created</th></tr></thead><tbody>${data.items.map((a) => `<tr data-agent="${esc(a.agent_run_id)}" style="cursor:pointer"><td class="mono tiny">${esc(a.agent_run_id)}</td><td>${esc(a.kind)}</td><td>${badge(a.status)}</td><td class="mono">${a.steps.length}</td><td class="mono">${fmtNum(a.prompt_tokens + a.completion_tokens)}</td><td class="mono">${fmtMoney(a.cost_usd)}</td><td class="mono tiny">${relTime(a.created_at)}</td></tr>`).join("")}</tbody></table></div></div>` : `<div class="empty"><div class="icon">◌</div><h3>No agent runs</h3><p>Agent traces appear when you onboard a harness.</p><a class="btn btn-primary" href="#/onboard">Onboard a repo</a></div>`}`;
+    ${data.items.length ? `<div class="panel flush"><div class="table-wrap"><table><thead><tr><th>Agent run</th><th>Kind</th><th>Status</th><th>Steps</th><th>Tokens</th><th>Cost</th><th>Created</th></tr></thead><tbody>${data.items.map((a) => `<tr data-agent="${esc(a.agent_run_id)}" style="cursor:pointer"><td class="mono tiny">${esc(a.agent_run_id)}</td><td>${esc(human(a.kind))}</td><td>${badge(a.status)}</td><td class="mono">${a.steps.length}</td><td class="mono">${fmtNum(a.prompt_tokens + a.completion_tokens)}</td><td class="mono">${fmtMoney(a.cost_usd)}</td><td class="mono tiny">${relTime(a.created_at)}</td></tr>`).join("")}</tbody></table></div></div>` : `<div class="empty"><div class="icon">◌</div><h3>No agent runs</h3><p>Agent traces appear when you onboard a harness.</p><a class="btn btn-primary" href="#/onboard">Onboard a repo</a></div>`}`;
   $$("[data-agent]").forEach((row) => row.addEventListener("click", () => showAgent(row.dataset.agent)));
   $$("[data-proposal-approve]").forEach((b) => b.addEventListener("click", () => reviewProposal(b.dataset.proposalApprove, "approve")));
   $$("[data-proposal-reject]").forEach((b) => b.addEventListener("click", () => reviewProposal(b.dataset.proposalReject, "reject")));
@@ -4539,27 +4546,25 @@ async function renderCompare() {
       if (!leftBody || !rightBody || !currentResult) return;
       leftBody.innerHTML = compareSummary(ra);
       rightBody.innerHTML = compareSummary(rb);
-      const mapB = Object.fromEntries(rb.per_task.map((t) => [t.task_id, t]));
-      const mapA = Object.fromEntries(ra.per_task.map((t) => [t.task_id, t]));
-      const ids = Array.from(new Set([...Object.keys(mapA), ...Object.keys(mapB)])).sort();
-      const rows = ids.map((id) => {
-        const a = mapA[id], b = mapB[id];
-        if (!a || !b) return `<tr><td><strong>${esc(id)}</strong></td><td>${a ? taskCell(a) : '<span class="badge warn">unpaired</span>'}</td><td>${b ? taskCell(b) : '<span class="badge warn">unpaired</span>'}</td><td class="muted">not compared</td></tr>`;
-        const delta = (a.passed - a.failed) - (b.passed - b.failed);
-        return `<tr><td><strong>${esc(id)}</strong></td><td>${taskCell(a)}</td><td>${taskCell(b)}</td><td class="${delta > 0 ? "delta-up" : delta < 0 ? "delta-down" : "delta-flat"} mono">${delta > 0 ? "+" : ""}${delta}</td></tr>`;
+      const pairs = pairTasks(ra.per_task, rb.per_task);
+      const shared = pairedTotals(pairs);
+      const rows = pairs.map(({ id, a, b, group }) => {
+        const cell = (row) => (row ? taskCell(row) : '<span class="muted">Not run</span>');
+        const verdict = { a: "A better", b: "B better", same: "Same", none: "Not comparable" }[group];
+        return `<tr><td><strong>${esc(id)}</strong></td><td>${cell(a)}</td><td>${cell(b)}</td><td>${verdict}</td></tr>`;
       });
       const dc = (ra.cost.evaluated_usd ?? 0) - (rb.cost.evaluated_usd ?? 0);
-      const scoreDelta = ra.denominator.score == null || rb.denominator.score == null ? null : (ra.denominator.score - rb.denominator.score) * 100;
+      const scoreDelta = shared.tasks ? 100 * (shared.a.passed / shared.a.scored - shared.b.passed / shared.b.scored) : null;
       const costDeltaUnknown = costStatusOf(ra.cost.cost_status) === "UNKNOWN" || costStatusOf(rb.cost.cost_status) === "UNKNOWN";
       currentResult.innerHTML = `<div class="grid cols-4 mb-24 mt-24">
-        <div class="card"><div class="kicker">Pass-rate difference</div><div class="stat-value mono">${scoreDelta == null ? "—" : `${scoreDelta >= 0 ? "+" : ""}${scoreDelta.toFixed(1)} pp`}</div><div class="stat-label">A minus B</div></div>
-        <div class="card"><div class="kicker">Delta cost</div><div class="stat-value mono">${costDeltaUnknown ? "unknown" : `${dc < 0 ? "−" : "+"}${fmtMoney(Math.abs(dc))}`}</div><div class="stat-label">${fmtCost(ra.cost.evaluated_usd, ra.cost.cost_status, ra.cost.price_known)} vs ${fmtCost(rb.cost.evaluated_usd, rb.cost.cost_status, rb.cost.price_known)}</div></div>
-        <div class="card"><div class="kicker">Unpaired</div><div class="stat-value mono">${ids.filter((id) => !mapA[id] || !mapB[id]).length}</div><div class="stat-label">excluded from win/loss</div></div>
+        <div class="card" data-compare-rate><div class="kicker">Pass-rate difference, shared tasks</div><div class="stat-value">${scoreDelta == null ? "—" : `${scoreDelta > 0 ? "+" : scoreDelta < 0 ? "−" : ""}${Math.abs(scoreDelta).toFixed(1)} pp`}</div><div class="stat-label">${shared.tasks ? `A ${shared.a.passed}/${shared.a.scored}, B ${shared.b.passed}/${shared.b.scored} on ${shared.tasks} tasks scored in both` : "No task was scored in both runs"}</div></div>
+        <div class="card"><div class="kicker">Cost difference</div><div class="stat-value">${costDeltaUnknown ? "Unknown" : `${dc < 0 ? "−" : "+"}${fmtMoney(Math.abs(dc))}`}</div><div class="stat-label">A ${fmtCost(ra.cost.evaluated_usd, ra.cost.cost_status, ra.cost.price_known)}, B ${fmtCost(rb.cost.evaluated_usd, rb.cost.cost_status, rb.cost.price_known)}, all trials</div></div>
+        <div class="card" data-compare-unpaired><div class="kicker">Not comparable</div><div class="stat-value">${pairs.filter((pair) => pair.group === "none").length}</div><div class="stat-label">tasks without a score in both runs</div></div>
         <div class="card"><div class="kicker">Evidence</div><div class="small mt-8"><a class="link" href="#/runs/${encodeURIComponent(l)}">A report</a><br/><a class="link" href="#/runs/${encodeURIComponent(r)}">B report</a></div></div>
       </div>
-      ${dumbbell(ids.map((id) => ({ id, a: mapA[id], b: mapB[id] })))}
-      <details><summary>Counts per task (passed / failed / excluded)</summary><div class="table-wrap"><table><thead><tr><th>Task</th><th>Run A</th><th>Run B</th><th>Delta</th></tr></thead><tbody>${rows.join("")}</tbody></table></div></details>
-      <div class="notice info mt-12"><div>With one trial per task this is a description, not a significance claim. Paired exclusions stay outside the arithmetic.</div></div>`;
+      ${compareChart(pairs)}
+      <details><summary>Counts per task (passed, failed, excluded)</summary><div class="table-wrap"><table><thead><tr><th>Task</th><th>Run A</th><th>Run B</th><th>Outcome</th></tr></thead><tbody>${rows.join("")}</tbody></table></div></details>
+      <div class="notice info mt-12"><div>Few trials per task make this a description, not a significance claim. Tasks that are not comparable stay out of the difference.</div></div>`;
     } catch (err) {
       const currentResult = $("#cmp-result");
       if (isCurrent(genNow) && currentResult) currentResult.innerHTML = `<div class="notice danger">${esc(err.message)}</div>`;
@@ -4571,7 +4576,9 @@ async function renderCompare() {
 }
 
 function compareSummary(r) {
-  return `<div class="small"><div class="flex between"><span class="muted">status</span>${badge(r.run.status)}</div><div class="flex between mt-4"><span class="muted">score</span><span class="mono">${r.denominator.passed}/${r.denominator.scored}</span></div><div class="flex between mt-4"><span class="muted">excluded</span><span class="mono">${r.denominator.excluded}</span></div><div class="flex between mt-4"><span class="muted">cost</span><span class="mono">${fmtCost(r.cost.evaluated_usd, r.cost.cost_status, r.cost.price_known)}</span></div><div class="flex between mt-4"><span class="muted">unknown price</span><span class="mono">${r.cost.unknown_price_calls}</span></div></div>`;
+  const line = (label, value) => `<div class="flex between mt-4"><span class="muted">${label}</span><span class="mono">${value}</span></div>`;
+  const unpriced = Number(r.cost.unknown_price_calls || 0);
+  return `<div class="small">${line("Status", badge(r.run.status))}${line("Passed, of all scored trials", `${r.denominator.passed}/${r.denominator.scored}`)}${line("Excluded trials", r.denominator.excluded)}${line("Cost", fmtCost(r.cost.evaluated_usd, r.cost.cost_status, r.cost.price_known))}${line("Model calls without a price", unpriced ? fmtNum(unpriced) : "None")}</div>`;
 }
 
 function taskCell(t) {

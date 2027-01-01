@@ -37,16 +37,21 @@ export function countKinds(trials) {
 /* ------------------------------------------------------------------ */
 /* rotor                                                              */
 /* ------------------------------------------------------------------ */
-const C = 200;          // centre of the 400x400 drawing
+const C = 200;          // centre of the dial
 const HUB = 70;         // blades root here
 const MIN_LEN = 24;     // shortest visible blade
 const SPAN = 80;        // extra length for the longest trial
 const LIFT = 14;        // excluded blades float this far off the hub
+const MAX_STEP = 26;    // 24 degrees of blade and 2 of air, so few trials stay slim
+const LABELLED = 6;     // up to this many blades are named outside the dial
+const SIZE = 424;       // dial width in drawing units
+const CALLOUT_SIZE = 660; // dial plus the column of names beside it
 
-const point = (r, deg) => {
+const xy = (r, deg) => {
   const rad = (deg - 90) * Math.PI / 180;
-  return `${(C + r * Math.cos(rad)).toFixed(2)} ${(C + r * Math.sin(rad)).toFixed(2)}`;
+  return [C + r * Math.cos(rad), C + r * Math.sin(rad)];
 };
+const point = (r, deg) => xy(r, deg).map((v) => v.toFixed(2)).join(" ");
 
 function sector(r0, r1, a0, a1) {
   const large = a1 - a0 > 180 ? 1 : 0;
@@ -57,6 +62,14 @@ function arc(r, a0, a1) {
   return `M${point(r, a0)}A${r} ${r} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${point(r, a1)}`;
 }
 
+/* A finely divided bezel, so a dial with two blades still reads as a dial. */
+function ticks() {
+  return Array.from({ length: 144 }, (_, i) => {
+    const major = i % 12 === 0;
+    return `M${point(major ? 187 : 191, i * 2.5)}L${point(195, i * 2.5)}`;
+  }).join("");
+}
+
 /* Lay the trials out: scored (and still pending) blades first, ordered by task,
  * then a gap, then the trials that do not count. */
 export function rotorLayout(trials, runningFor = () => 0) {
@@ -65,20 +78,30 @@ export function rotorLayout(trials, runningFor = () => 0) {
   const outside = sorted.filter((trial) => OUTSIDE.has(trialKind(trial)));
   const items = [...inside, ...outside];
   const n = items.length;
-  const gap = outside.length && inside.length ? Math.max(9, Math.min(22, 360 / n)) : 0;
-  const step = n ? (360 - 2 * gap) / n : 0;
-  const pad = n <= 6 ? 7 : Math.min(step * 0.24, 2.6);
+  const labelled = n > 0 && n <= LABELLED;
+  const gap = outside.length && inside.length ? Math.max(9, Math.min(14, 360 / n)) : 0;
+  const step = n ? Math.min(MAX_STEP, (360 - 2 * gap) / n) : 0;
+  const pad = Math.min(step * 0.2, 2);
+  // Few blades sit on the right, beside their names; many start at the top.
+  const base = labelled ? 90 - (n * step + gap) / 2 : gap / 2;
   const seconds = (trial) => Number(trial.duration_s || 0) || (trialKind(trial) === "running" ? Number(runningFor(trial) || 0) : 0);
   const longest = items.reduce((max, trial) => Math.max(max, seconds(trial)), 0);
   const blades = items.map((trial, index) => {
     const kind = trialKind(trial);
     const out = OUTSIDE.has(kind);
-    const start = (out && inside.length ? gap + gap / 2 : gap / 2) + index * step;
+    const start = base + index * step + (out && inside.length ? gap : 0);
     const inner = HUB + (out ? LIFT : 0);
     const length = MIN_LEN + (longest ? SPAN * seconds(trial) / longest : 0);
     return { trial, kind, inner, outer: inner + length, a0: start + pad / 2, a1: start + step - pad / 2 };
   });
-  return { blades, inside: inside.length, outside: outside.length, longest };
+  return { blades, inside: inside.length, outside: outside.length, longest, labelled };
+}
+
+/* Light, not paint: a faint body that brightens in two steps towards a fine
+ * edge at the outer end. */
+function litEnd(inner, outer, a0, a1) {
+  const length = outer - inner;
+  return `<path class="tip" d="${sector(outer - length * 0.45, outer, a0, a1)}"/><path class="tip" d="${sector(outer - length * 0.18, outer, a0, a1)}"/><path class="edge" d="${arc(outer, a0, a1)}"/>`;
 }
 
 function bladeShapes(blade) {
@@ -86,15 +109,29 @@ function bladeShapes(blade) {
   if (kind === "unstable") {
     // Three broken segments: the verifier did not agree with itself.
     const seg = (outer - inner - 8) / 3;
-    return [0, 1, 2].map((i) => `<path class="body" d="${sector(inner + i * (seg + 4), inner + i * (seg + 4) + seg, a0, a1)}"/>`).join("");
+    return [0, 1, 2].map((i) => `<path class="body" d="${sector(inner + i * (seg + 4), inner + i * (seg + 4) + seg, a0, a1)}"/>`).join("")
+      + litEnd(outer - seg, outer, a0, a1);
   }
   const body = `<path class="body" d="${sector(inner, outer, a0, a1)}"/>`;
-  return kind === "fail" ? `${body}<path class="cap" d="${sector(outer + 4, outer + 8, a0, a1)}"/>` : body;
+  if (kind === "excluded" || kind === "queued") return body;
+  return `${body}${litEnd(inner, outer, a0, a1)}${kind === "fail" ? `<path class="cap" d="${sector(outer + 4, outer + 8, a0, a1)}"/>` : ""}`;
 }
 
-function gradient(kind, from, to) {
-  return `<radialGradient id="rg-${kind}" gradientUnits="userSpaceOnUse" cx="${C}" cy="${C}" r="190">
-    <stop offset="0.36" stop-color="var(--${kind})" stop-opacity="${from}"/><stop offset="0.88" stop-color="var(--${kind})" stop-opacity="${to}"/></radialGradient>`;
+const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+/* Names beside the dial, joined to their blades by thin leader lines. */
+function callouts(blades, describe) {
+  let last = -Infinity;
+  return blades.map(({ trial, kind, outer, a0, a1 }) => {
+    const mid = (a0 + a1) / 2;
+    const [ex, ey] = xy(206, mid);
+    const y = Math.max(ey, last + 44);
+    last = y;
+    const info = describe(trial);
+    const result = OUTSIDE.has(kind) ? `${KIND_LABEL[kind]}, not scored` : info.result;
+    return `<path class="leader" d="M${point(outer + (kind === "fail" ? 11 : 5), mid)}L${ex.toFixed(2)} ${y.toFixed(2)}H420"/>
+      <text x="426" y="${(y - 2).toFixed(2)}" class="callout">${esc(clip(String(trial.task_id), 25))}<tspan x="426" dy="19">${esc(`${result} · ${info.duration}`)}</tspan></text>`;
+  }).join("");
 }
 
 function legend(counts) {
@@ -109,14 +146,14 @@ function legend(counts) {
  * runningFor(trial) -> seconds; interactive: false renders a static picture. */
 export function rotor(trials, opts = {}) {
   const describe = opts.describe || (() => ({ result: "", duration: "", attempts: "", cost: "" }));
-  const { blades, inside, outside, longest } = rotorLayout(trials, opts.runningFor);
+  const { blades, inside, outside, longest, labelled } = rotorLayout(trials, opts.runningFor);
   const counts = countKinds(trials);
   const phase = -(Date.now() % 2400);
   const ignite = opts.ignite || new Map();
   const interactive = opts.interactive !== false;
 
   const glow = blades.filter((b) => ["pass", "fail", "unstable", "running"].includes(b.kind))
-    .map((b) => `<path class="${b.kind}" d="${sector(b.inner, b.outer, b.a0, b.a1)}"/>`).join("");
+    .map((b) => `<path class="${b.kind}" d="${sector(b.outer - (b.outer - b.inner) * 0.22, b.outer + 2, b.a0, b.a1)}"/>`).join("");
 
   const marks = blades.map((blade, index) => {
     const { trial, kind } = blade;
@@ -124,53 +161,48 @@ export function rotor(trials, opts = {}) {
     const age = ignite.get(trial.trial_id);
     const label = `${trial.task_id}, ${trial.model_id}, ${info.result}, duration ${info.duration}, ${info.attempts}, cost ${info.cost}`;
     const styles = [age != null ? `--ignite-delay:${-Math.round(age)}ms` : "", kind === "running" ? `--phase:${phase}ms` : ""].filter(Boolean).join(";");
-    return `<g class="blade ${kind}${age != null ? " ignite" : ""}" data-blade="${esc(trial.trial_id)}" data-index="${index}"${styles ? ` style="${styles}"` : ""}${interactive ? ` role="button" tabindex="${index === 0 ? 0 : -1}" aria-label="${esc(label)}"` : ""}>
-      <path class="hit" d="${sector(HUB - 4, HUB + LIFT + MIN_LEN + SPAN + 10, blade.a0, blade.a1)}"/>${bladeShapes(blade)}<path class="focus-arc" d="${arc(HUB - 7, blade.a0, blade.a1)}"/></g>`;
+    return `<g class="blade ${kind}${age != null ? " ignite" : ""}" data-blade="${esc(trial.trial_id)}" data-index="${index}" data-mid="${((blade.a0 + blade.a1) / 2).toFixed(2)}"${styles ? ` style="${styles}"` : ""}${interactive ? ` role="button" tabindex="${index === 0 ? 0 : -1}" aria-label="${esc(label)}"` : ""}>
+      <path class="hit" d="${sector(HUB - 4, HUB + LIFT + MIN_LEN + SPAN + 4, blade.a0, blade.a1)}"/>${bladeShapes(blade)}<path class="focus-arc" d="${arc(HUB - 7, blade.a0, blade.a1)}"/></g>`;
   }).join("");
 
-  // With only a few trials each petal is wide enough to name itself.
-  const petals = blades.length > 4 ? "" : blades.map(({ trial, inner, outer, a0, a1 }) => {
-    const [x, y] = point((inner + outer) / 2, (a0 + a1) / 2).split(" ");
-    const task = String(trial.task_id);
-    return `<text class="petal-label" x="${x}" y="${y}" text-anchor="middle">${esc(task.length > 20 ? `${task.slice(0, 19)}…` : task)}<tspan x="${x}" dy="17">${esc(describe(trial).duration)}</tspan></text>`;
-  }).join("");
-
-  const outsideBlades = blades.slice(inside);
   let outsideMark = "";
-  if (outside) {
-    const a0 = outsideBlades[0].a0;
-    const a1 = outsideBlades[outsideBlades.length - 1].a1;
-    outsideMark = `<path id="rotor-outside" class="outside-arc" d="${arc(192, a0, Math.max(a1, a0 + 1))}"/>`;
+  if (outside && !labelled) {
+    const a0 = blades[inside].a0;
+    const a1 = blades[blades.length - 1].a1;
+    outsideMark = `<path id="rotor-outside" class="outside-arc" d="${arc(200, a0, Math.max(a1, a0 + 1))}"/>`;
     const mid = (a0 + a1) / 2;
-    if (a1 - a0 >= 24 && (mid < 90 || mid > 270)) outsideMark += `<text class="outside-label" dy="-5"><textPath href="#rotor-outside" startOffset="50%" text-anchor="middle">not scored</textPath></text>`;
+    if (a1 - a0 >= 24 && (mid < 90 || mid > 270)) outsideMark += `<text class="outside-label" dy="-4"><textPath href="#rotor-outside" startOffset="50%" text-anchor="middle">not scored</textPath></text>`;
   }
   const running = counts.running;
   const hubValue = running ? running : blades.length;
   const hubLabel = running ? "running now" : blades.length === 1 ? "trial" : "trials";
-  const svg = `<svg viewBox="-6 -6 412 412" role="${interactive ? "group" : "img"}" aria-label="Trial rotor: one blade per trial, ${blades.length} in total">
+  const svg = `<svg viewBox="-12 -12 ${labelled ? CALLOUT_SIZE : SIZE} ${SIZE}" role="${interactive ? "group" : "img"}" aria-label="Trial rotor: one blade per trial, ${blades.length} in total">
     <defs>
-      ${gradient("pass", 0.12, 0.92)}${gradient("fail", 0.3, 1)}${gradient("unstable", 0.3, 0.95)}${gradient("running", 0.08, 0.6)}
-      <pattern id="rh-excluded" patternUnits="userSpaceOnUse" width="5" height="5" patternTransform="rotate(45)"><rect width="1.6" height="5" fill="var(--excluded)"/></pattern>
-      <filter id="rotor-blur" filterUnits="userSpaceOnUse" x="-60" y="-60" width="520" height="520"><feGaussianBlur stdDeviation="13"/></filter>
+      <pattern id="rh-excluded" patternUnits="userSpaceOnUse" width="5" height="5" patternTransform="rotate(45)"><rect width="1.4" height="5" fill="var(--excluded)"/></pattern>
+      <filter id="rotor-blur" filterUnits="userSpaceOnUse" x="-60" y="-60" width="520" height="520"><feGaussianBlur stdDeviation="7"/></filter>
     </defs>
+    <path class="ticks" d="${ticks()}" aria-hidden="true"/>
     <g class="${opts.grow != null ? "grow" : ""}"${opts.grow != null ? ` style="--grow-delay:${-Math.round(opts.grow)}ms"` : ""}>
       <g class="glow" filter="url(#rotor-blur)" aria-hidden="true">${glow}</g>
-      <circle class="ring faint-ring" cx="${C}" cy="${C}" r="${HUB + MIN_LEN + SPAN}"/>
       <circle class="ring" cx="${C}" cy="${C}" r="${HUB - 7}"/>
       <g class="blades">${marks}</g>
-      <g aria-hidden="true">${petals}</g>
       ${outsideMark}
     </g>
+    ${labelled ? `<g class="callouts" aria-hidden="true">${callouts(blades, describe)}</g>` : ""}
     <g aria-hidden="true"><text class="hub-value" x="${C}" y="${C + 4}" text-anchor="middle">${num(hubValue)}</text><text x="${C}" y="${C + 22}" text-anchor="middle">${hubLabel}</text></g>
   </svg>`;
+
+  // On a narrow screen the callouts become a list under the dial.
+  const keys = labelled ? `<ul class="rotor-keys" aria-hidden="true">${blades.map(({ trial, kind }) => `<li><span class="key ${kind}"></span><span>${esc(trial.task_id)}</span><span>${esc(describe(trial).duration)}</span></li>`).join("")}</ul>` : "";
 
   const table = interactive ? `<div class="sr-only"><table data-rotor-table><caption>Every trial in this run</caption>
     <thead><tr><th>Task</th><th>Model</th><th>Result</th><th>Duration</th><th>Attempts</th><th>Cost</th></tr></thead>
     <tbody>${blades.map(({ trial }) => { const info = describe(trial); return `<tr><td>${esc(trial.task_id)}</td><td>${esc(trial.model_id)}</td><td>${esc(info.result)}</td><td>${esc(info.duration)}</td><td>${esc(info.attempts)}</td><td>${esc(info.cost)}</td></tr>`; }).join("")}</tbody></table></div>` : "";
 
-  return `<figure class="rotor" data-rotor data-blades="${blades.length}" data-scored-set="${inside}" data-outside="${outside}">
-    <div class="rotor-plot">${svg}<div class="rotor-tip" role="status" hidden></div></div>
-    ${blades.length ? legend(counts) : ""}
+  return `<figure class="rotor${labelled ? " labelled" : ""}${blades.length > 120 ? " dense" : ""}" data-rotor data-blades="${blades.length}" data-scored-set="${inside}" data-outside="${outside}">
+    <div class="rotor-plot">${svg}</div>
+    ${keys}
+    <div class="rotor-foot">${blades.length ? legend(counts) : ""}<div class="rotor-tip" role="status" hidden></div></div>
     ${longest ? `<figcaption class="sr-only">Blade length shows trial duration. The longest is ${esc(describe({ ...blades[0].trial, duration_s: longest }).duration)}.</figcaption>` : ""}
     ${table}
   </figure>`;
@@ -188,36 +220,69 @@ export function bindRotor(root, { trials, describe, onOpen }) {
   if (!figure) return;
   const blades = Array.from(figure.querySelectorAll("[data-blade]"));
   const tip = figure.querySelector(".rotor-tip");
-  const plot = figure.querySelector(".rotor-plot");
+  const foot = figure.querySelector(".rotor-foot");
+  const svg = figure.querySelector("svg");
   const byId = new Map(trials.map((trial) => [trial.trial_id, trial]));
+  let near = null;
+  // The detail takes the legend's place under the dial, so it never hides a blade.
   const show = (blade) => {
     const trial = byId.get(blade.dataset.blade);
     if (!trial || !tip) return;
     const info = describe(trial);
-    tip.innerHTML = `<strong>${esc(trial.task_id)}</strong><span class="badge plain">${esc(trial.model_id)}</span>
-      <dl><dt>Result</dt><dd>${esc(info.result)}</dd><dt>Duration</dt><dd>${esc(info.duration)}</dd><dt>Attempts</dt><dd>${esc(trial.attempts)}</dd><dt>Cost</dt><dd>${esc(info.cost)}</dd></dl>`;
+    tip.innerHTML = `<strong>${esc(trial.task_id)}</strong><span class="muted">${esc(trial.model_id)}</span>
+      <dl><div><dt>Result</dt><dd>${esc(info.result)}</dd></div><div><dt>Duration</dt><dd>${esc(info.duration)}</dd></div><div><dt>Attempts</dt><dd>${esc(trial.attempts)}</dd></div><div><dt>Cost</dt><dd>${esc(info.cost)}</dd></div></dl>`;
     tip.hidden = false;
-    const box = plot.getBoundingClientRect();
-    const mark = (blade.querySelector(".body") || blade).getBoundingClientRect();
-    const x = mark.left + mark.width / 2 - box.left;
-    const y = mark.top + mark.height / 2 - box.top;
-    const left = Math.max(0, Math.min(box.width - tip.offsetWidth, x - tip.offsetWidth / 2));
-    const top = y > box.height / 2 ? y - tip.offsetHeight - 14 : y + 14;
-    tip.style.left = `${left}px`;
-    tip.style.top = `${Math.max(0, top)}px`;
+    foot.classList.add("detail");
   };
-  const hide = () => { if (tip) tip.hidden = true; };
+  const hide = () => {
+    if (!tip) return;
+    tip.hidden = true;
+    foot.classList.remove("detail");
+  };
+  const point = (blade) => {
+    near?.classList.remove("near");
+    near = blade;
+    near?.classList.add("near");
+    if (blade) { show(blade); return; }
+    const focused = blades.find((item) => item === document.activeElement);
+    if (focused) show(focused);
+    else hide();
+  };
+  /* The closest blade by angle, so hairline blades need no precise aim. */
+  const nearest = (event) => {
+    const matrix = svg.getScreenCTM();
+    if (!matrix) return null;
+    const at = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
+    const radius = Math.hypot(at.x - C, at.y - C);
+    if (radius < HUB - 12 || radius > 202) return null;
+    const angle = (Math.atan2(at.y - C, at.x - C) * 180 / Math.PI + 450) % 360;
+    let best = null;
+    let distance = 20;
+    for (const blade of blades) {
+      const raw = Math.abs(angle - ((Number(blade.dataset.mid) + 360) % 360));
+      const apart = Math.min(raw, 360 - raw);
+      if (apart < distance) { best = blade; distance = apart; }
+    }
+    return best;
+  };
+  svg.addEventListener("pointermove", (event) => {
+    const blade = nearest(event);
+    if (blade !== near) point(blade);
+    svg.style.cursor = blade ? "pointer" : "";
+  });
+  svg.addEventListener("pointerleave", () => point(null));
+  svg.addEventListener("click", (event) => {
+    const blade = nearest(event);
+    if (blade) onOpen(blade.dataset.blade);
+  });
   const focusAt = (index) => {
     const next = blades[(index + blades.length) % blades.length];
     blades.forEach((blade) => blade.setAttribute("tabindex", blade === next ? "0" : "-1"));
     next.focus();
   };
   blades.forEach((blade, index) => {
-    blade.addEventListener("mouseenter", () => show(blade));
-    blade.addEventListener("mouseleave", hide);
     blade.addEventListener("focus", () => show(blade));
     blade.addEventListener("blur", hide);
-    blade.addEventListener("click", () => onOpen(blade.dataset.blade));
     blade.addEventListener("keydown", (event) => {
       if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpen(blade.dataset.blade); return; }
       const target = { ArrowRight: index + 1, ArrowDown: index + 1, ArrowLeft: index - 1, ArrowUp: index - 1, Home: 0, End: blades.length - 1 }[event.key];
@@ -327,8 +392,60 @@ export function scoreTrend(runs, label, when) {
   </figure>`;
 }
 
+/* Pair two reports' per-task rows. A task compares only when both runs scored
+ * it; excluded, unfinished and unrun tasks are "none" everywhere on the page. */
+export function pairTasks(rowsA, rowsB) {
+  const a = new Map(rowsA.map((row) => [row.task_id, row]));
+  const b = new Map(rowsB.map((row) => [row.task_id, row]));
+  const scored = (row) => (row ? row.passed + row.failed : 0);
+  return [...new Set([...a.keys(), ...b.keys()])].sort().map((id) => {
+    const left = a.get(id), right = b.get(id);
+    let group = "none";
+    if (scored(left) && scored(right)) {
+      const delta = left.passed / scored(left) - right.passed / scored(right);
+      group = delta > 0 ? "a" : delta < 0 ? "b" : "same";
+    }
+    return { id, a: left, b: right, group };
+  });
+}
+
+/* Pass counts for both runs over the comparable tasks only. */
+export function pairedTotals(pairs) {
+  const total = (side) => pairs.filter((pair) => pair.group !== "none").reduce((sum, pair) => (
+    { passed: sum.passed + pair[side].passed, scored: sum.scored + pair[side].passed + pair[side].failed }
+  ), { passed: 0, scored: 0 });
+  return { tasks: pairs.filter((pair) => pair.group !== "none").length, a: total("a"), b: total("b") };
+}
+
+const GROUPS = [["a", "A better"], ["b", "B better"], ["same", "Same"], ["none", "Not comparable"]];
+
+/* With one trial per task a rate is only pass or fail, so show the marks. */
+function outcomeList(pairs) {
+  const mark = (row) => {
+    const [kind, label] = !row ? ["queued", "Not run"]
+      : row.passed ? ["pass", "Passed"]
+        : row.failed ? ["fail", "Failed"]
+          : row.excluded ? ["excluded", "Excluded"] : ["queued", "Not finished"];
+    return `<span class="outcome"><span class="key ${kind}" aria-hidden="true"></span>${label}</span>`;
+  };
+  return `<figure class="chart outcomes mb-24" data-outcomes>
+    <figcaption><strong>Results by task</strong><span>one trial per task</span></figcaption>
+    <div class="pair-row pair-head"><span>Task</span><span>Run A</span><span>Run B</span></div>
+    ${GROUPS.map(([group, title]) => {
+      const rows = pairs.filter((pair) => pair.group === group);
+      return rows.length ? `<section data-group="${group}"><h3>${title} <b>${num(rows.length)}</b></h3>${rows.map((pair) => `<div class="pair-row" data-pair><span>${esc(pair.id)}</span>${mark(pair.a)}${mark(pair.b)}</div>`).join("")}</section>` : "";
+    }).join("")}
+  </figure>`;
+}
+
+export function compareChart(pairs) {
+  if (!pairs.length) return "";
+  const repeated = pairs.some(({ a, b }) => [a, b].some((row) => row && row.passed + row.failed > 1));
+  return repeated ? dumbbell(pairs) : outcomeList(pairs);
+}
+
 /* Paired pass rate per task: A is a filled dot, B a ring. */
-export function dumbbell(rows) {
+function dumbbell(rows) {
   if (!rows.length) return "";
   const rate = (side) => (side && side.passed + side.failed ? 100 * side.passed / (side.passed + side.failed) : null);
   return `<figure class="chart mb-24" data-dumbbell>
@@ -338,9 +455,9 @@ export function dumbbell(rows) {
       const say = (r, side) => (side ? (r == null ? "no scored trials" : `${Math.round(r)}%`) : "not run");
       const paired = ra != null && rb != null;
       const delta = paired ? Math.round(ra - rb) : null;
-      return `<div class="dumbbell-row"><span>${esc(id)}</span>
+      return `<div class="dumbbell-row" data-pair="${paired ? "paired" : "none"}"><span>${esc(id)}</span>
         <span class="dumbbell-track" role="img" aria-label="${esc(`A ${say(ra, a)}, B ${say(rb, b)}`)}">${paired && ra !== rb ? `<i class="link-line" style="left:${Math.min(ra, rb)}%;width:${Math.abs(ra - rb)}%"></i>` : ""}${rb != null ? `<i class="b" style="left:${rb}%"></i>` : ""}${ra != null ? `<i class="a" style="left:${ra}%"></i>` : ""}</span>
-        <span class="right ${delta > 0 ? "delta-up" : delta < 0 ? "delta-down" : "delta-flat"}">${paired ? `${delta > 0 ? "+" : ""}${delta} pp` : "unpaired"}</span></div>`;
+        <span class="right ${delta > 0 ? "delta-up" : delta < 0 ? "delta-down" : "delta-flat"}">${paired ? `${delta > 0 ? "+" : ""}${delta} pp` : "Not comparable"}</span></div>`;
     }).join("")}
     <div class="dumbbell-row" style="border:0"><span></span><span class="axis"><span>0%</span><span>50%</span><span>100%</span></span><span></span></div>
   </figure>`;
