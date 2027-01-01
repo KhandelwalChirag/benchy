@@ -62,7 +62,7 @@ def test_cancel_fences_write_already_waiting_for_sql(context, run_factory, monke
 
 @pytest.mark.parametrize("behavior, expected", [
     ("fail", FailureClass.MODEL_FAIL),
-    ("timeout", FailureClass.INFRA_ENV),
+    ("timeout", FailureClass.MODEL_FAIL),
     ("exception", FailureClass.INFRA_ENV),
     ("missing", FailureClass.INFRA_ENV),
     ("invalid", FailureClass.INFRA_ENV),

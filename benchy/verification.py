@@ -20,7 +20,7 @@ from typing import Any, Callable, Optional
 
 from benchy.config import Settings
 from benchy.domain import TaskDef
-from benchy.execution.base import LocalGroup, safe_relative
+from benchy.execution.base import LocalGroup, SandboxOOM, SandboxTimeout, safe_relative
 from benchy.execution.factory import GroupManager
 from benchy.hashing import hash_tree, now, sha256_text
 from benchy.lease_watch import watch_lease
@@ -449,6 +449,31 @@ def _parse_verdict_file(text: str) -> Optional[Verdict]:
         return None
 
 
+def _classify_exit(group: Any, result: Any) -> tuple[str, str]:
+    """How a finished verifier command ended: ``(killed, lost)``.
+
+    ``killed`` names the command's own resource exhaustion, which is a
+    measurement. ``lost`` names a sandbox that went away for any other reason,
+    which is infrastructure. Both are empty for an ordinary exit status.
+    """
+    if result.timed_out:
+        return "timed out", ""
+    if result.oom_killed:
+        return "was OOM-killed", ""
+    if getattr(group, "_destroyed", False):
+        return "", "verifier sandbox was destroyed while the command ran"
+    # Only container groups can die behind a normal-looking non-zero exit
+    # (external kill, daemon error).
+    if result.exit_code == 0 or not hasattr(group, "sandbox"):
+        return "", ""
+    stats = group.stats()
+    if stats.oom_killed:
+        return ("was OOM-killed" if result.exit_code == 137 else ""), ""
+    if stats.extra.get("status") != "running":
+        return "", "verifier container is no longer running"
+    return "", ""
+
+
 class VerificationService:
     def __init__(self, settings: Settings, store: Store, groups: GroupManager):
         self.settings = settings
@@ -499,6 +524,7 @@ class VerificationService:
         environment_digest = ""
         results: list[RepeatResult] = []
         tampered: list[str] = []
+        killed_repeats: list[str] = []
 
         for index in range(1, max(1, repeats) + 1):
             started = time.time()
@@ -622,26 +648,42 @@ class VerificationService:
                         )
                     output = result.stdout + (("\n" + result.stderr) if result.stderr else "")
                     exit_code = result.exit_code
-                    execution_error = bool(
-                        result.timed_out or getattr(result, "oom_killed", False)
-                        or (lease_valid is not None and not lease_valid())
-                    )
-                    if execution_error:
-                        output += "\nverifier execution timed out or was killed"
-                except Exception as exc:  # timeout/OOM/destroyed
-                    output = f"verifier execution failed: {exc}"
-                    exit_code = 124
-                    execution_error = True
+                    killed, lost = _classify_exit(group, result)
+                except SandboxTimeout as exc:
+                    output, exit_code = f"verifier execution failed: {exc}", 124
+                    killed, lost = "timed out", ""
+                except SandboxOOM as exc:
+                    output, exit_code = f"verifier execution failed: {exc}", 137
+                    killed, lost = "was OOM-killed", ""
+                except Exception as exc:  # daemon error, destroyed sandbox
+                    output, exit_code = f"verifier execution failed: {exc}", 124
+                    killed, lost = "", "verifier execution failed"
+                # A revoked lease tears the sandbox down: never a judgement.
+                if lease_valid is not None and not lease_valid():
+                    killed, lost = "", "verifier cancelled after lease revocation"
+                if lost:
+                    output += f"\n{lost}"
+                detail = (
+                    f"mode={mode} verifier_image={verifier_image}"
+                    if verifier_build
+                    else f"mode={mode}"
+                )
+                if killed:
+                    killed_repeats.append(f"repeat {index} {killed} (limit {timeout}s)")
+                    output += f"\nverifier command {killed}"
+                    detail += f"; verifier command {killed}"
                 verdict_file = verification.get("verdict_file") or verification.get("reward_file")
                 verdict: Optional[Verdict] = None
-                if verdict_file and not execution_error:
+                if verdict_file and not (killed or lost):
                     try:
                         if group.exists(str(verdict_file)):
                             verdict = _parse_verdict_file(group.get_text(str(verdict_file)))
                     except Exception:
                         verdict = None
-                if execution_error:
+                if lost:
                     verdict = Verdict.ERROR
+                elif killed:
+                    verdict = Verdict.FAIL
                 elif verdict_file and verdict is None:
                     verdict = Verdict.ERROR
                     output += "\nverifier did not produce a valid verdict file"
@@ -659,11 +701,7 @@ class VerificationService:
                         output=output,
                         duration_s=time.time() - started,
                         command=command,
-                        detail=(
-                            f"mode={mode} verifier_image={verifier_image}"
-                            if verifier_build
-                            else f"mode={mode}"
-                        ),
+                        detail=detail,
                     )
                 )
                 if index == 1 and hasattr(group, "tree_hash"):
@@ -705,7 +743,9 @@ class VerificationService:
                 repeats=results,
                 tampered=tampered,
                 environment_digest=environment_digest,
-                detail="verifier repeats disagree on identical artifacts",
+                detail="; ".join(
+                    ["verifier repeats disagree on identical artifacts", *killed_repeats]
+                ),
             )
         if verdicts and all(v is Verdict.PASS for v in verdicts):
             return VerificationOutcome(
@@ -726,7 +766,7 @@ class VerificationService:
                 repeats=results,
                 tampered=tampered,
                 environment_digest=environment_digest,
-                detail="verifier failed reproducibly",
+                detail="; ".join(["verifier failed reproducibly", *killed_repeats]),
             )
         return VerificationOutcome(
             verdict=None,

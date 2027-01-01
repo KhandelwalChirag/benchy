@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import posixpath
 import shlex
 import shutil
@@ -70,6 +71,41 @@ def _run(cmd: list[str], timeout: Optional[int] = None, input_text: Optional[str
         raise SandboxError(f"command timed out after {timeout}s: {' '.join(cmd[:3])}…") from exc
     except FileNotFoundError as exc:
         raise SandboxError("docker CLI not found on PATH") from exc
+
+
+_SIZE_UNITS = {
+    "b": 1, "kb": 1000, "mb": 1000**2, "gb": 1000**3, "tb": 1000**4,
+    "kib": 1024, "mib": 1024**2, "gib": 1024**3, "tib": 1024**4,
+}
+
+
+def _int_or_zero(value: str) -> int:
+    try:
+        return int(value.strip())
+    except ValueError:
+        return 0
+
+
+def _percent(value: Any) -> float:
+    """``docker stats`` percentage such as ``12.5%``; unreadable reads as 0."""
+    try:
+        return float(str(value).strip().rstrip("%"))
+    except ValueError:
+        return 0.0
+
+
+def _bytes(value: str) -> int:
+    """``docker stats`` size such as ``12.3MiB``; unreadable reads as 0."""
+    match = re.fullmatch(r"\s*([0-9.]+)\s*([A-Za-z]+)\s*", value)
+    try:
+        return int(float(match[1]) * _SIZE_UNITS[match[2].lower()]) if match else 0
+    except (KeyError, ValueError):
+        return 0
+
+
+def _memory(value: Any) -> tuple[int, int]:
+    used, _, limit = str(value or "").partition("/")
+    return _bytes(used), _bytes(limit)
 
 
 def _parse_fsdiff(patch: str) -> Optional[dict[str, Optional[str]]]:
