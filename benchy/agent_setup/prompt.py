@@ -47,8 +47,8 @@ THE RECIPE
   caches and state elsewhere, with env). Alpine and other musl images are not supported.
 - run_command runs as: env NAME=value ... <run_command>, through bash -lc with the task
   workspace as the current directory. It must be one program invocation; wrap anything
-  more in an adapter script. {{harness_dir}} is {harness_dir}. A login shell resets
-  PATH, so use absolute paths or install into /usr/local/bin.
+  more in an adapter script. {{harness_dir}} is {harness_dir}. PATH is the task image's;
+  what you install elsewhere is not on it, so use absolute paths or /usr/local/bin.
 - You must NOT change any file of the repository, in the build or at run time. If glue
   is needed, put it in adapter_files; they are installed under {adapter_dir}/. An
   adapter may translate settings or arguments. It must not do the task itself or call

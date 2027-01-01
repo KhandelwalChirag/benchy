@@ -51,6 +51,13 @@ def _tree_scan_command(target: str) -> str:
         f"-o -type f -print0 | sort -z | xargs -0 -r sha256sum"
     )
 
+# A login shell's /etc/profile replaces PATH, which drops the tools the image put
+# on it. The outer non-login shell still has the container's configured PATH, so
+# it hands that to the login shell; profile additions stay, after the image's.
+_OUTER_SHELL = 'BENCHY_IMAGE_PATH="$PATH" exec bash -lc "$1"'
+_IMAGE_PATH_FIRST = 'export PATH="$BENCHY_IMAGE_PATH:$PATH"; unset BENCHY_IMAGE_PATH; '
+
+
 # One build lock per image tag. `docker build` is expensive and the previous
 # check-then-build sequence let N workers build the same tag concurrently.
 _BUILD_LOCKS: dict[str, threading.Lock] = {}
@@ -367,7 +374,8 @@ class DockerSandbox(Sandbox):
         full = f"cd {workdir} && {cmd}"
         try:
             proc = subprocess.run(
-                ["docker", "exec", self.container_id, "bash", "-lc", full],
+                ["docker", "exec", self.container_id, "bash", "-c", _OUTER_SHELL,
+                 "bash", _IMAGE_PATH_FIRST + full],
                 capture_output=True, text=True, timeout=timeout, check=False,
             )
         except subprocess.TimeoutExpired:

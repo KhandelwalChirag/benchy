@@ -556,21 +556,6 @@ def _resolve_suite_license(
     return "multiple: " + ", ".join(disclosed), "task.toml metadata (mixed)"
 
 
-def _require_verdict_file(command: str, verdict_file: str) -> str:
-    """Never let a verifier that wrote no verdict pass on its exit code.
-
-    The verifier falls back to the exit status when the reward file is absent,
-    so a test script that stops early with status 0 would score as a pass.
-    """
-    if not verdict_file:
-        return command
-    return (
-        f"{command}; status=$?; if [ ! -s {verdict_file} ]; then "
-        "echo 'benchy: the verifier wrote no verdict file' >&2; exit 70; fi; "
-        "exit $status"
-    )
-
-
 def register_terminal_bench(
     store: Store,
     project_id: str,
@@ -671,10 +656,6 @@ def register_terminal_bench(
         verification["command"] = str(
             verification.get("verify_command") or "bash /tests/test.sh"
         )
-        if image_dir is not None:
-            verification["command"] = _require_verdict_file(
-                verification["command"], str(verification.get("verdict_file") or "")
-            )
         verification["timeout_s"] = int(
             verification.get("timeout_seconds")
             or verification.get("timeout_s")

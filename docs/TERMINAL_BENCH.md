@@ -51,7 +51,7 @@ Results are cached by release, task content, judging code and CPU architecture.
 
 - Benchy's verifier has no network. Harbor allows it unless a task says otherwise.
   A task whose verifier needs the network fails its health check.
-- Release commands restore the image's `PATH`, which the sandbox's login shell
-  would otherwise replace.
-- A verifier that writes no reward file is scored as a failure, never a pass.
+- Commands see the image's `PATH`, ahead of what the login shell adds.
+- A verifier that writes no readable reward file is a verifier error: the trial is
+  excluded, never scored as a pass or a model failure.
 - Artifact transfer does not keep file modes, symlinks or deletions.

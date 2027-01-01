@@ -29,15 +29,6 @@ from benchy.kernel.core.models import Task
 
 _WORKDIR_RE = re.compile(r"^\s*WORKDIR\s+(.+?)\s*$", re.IGNORECASE)
 
-# Sandbox commands run in a login shell, whose /etc/profile replaces the PATH
-# the image declares. Official solutions and verifiers rely on the image PATH,
-# so release tasks restore it from the container's first process.
-_IMAGE_PATH = (
-    "p=$(tr '\\0' '\\n' </proc/1/environ 2>/dev/null | sed -n 's/^PATH=//p'); "
-    '[ -n "$p" ] && export PATH="$p"; '
-)
-
-
 def _parse_workdir(dockerfile: Path, default: str = "/app") -> str:
     if not dockerfile.exists():
         return default
@@ -329,8 +320,4 @@ def load_terminal_bench(
         verification=verification,
     )
     gold = _load_solution(directory)
-    if image_dir is not None:
-        for holder, key in ((task.verification, "verify_command"), (gold, "gold_command")):
-            if holder.get(key):
-                holder[key] = _IMAGE_PATH + holder[key]
     return task, gold

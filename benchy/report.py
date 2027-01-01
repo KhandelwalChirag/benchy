@@ -287,6 +287,7 @@ def build_summary(store: Store, settings: Settings, run: Run) -> dict[str, Any]:
     unstable = sum(
         1 for t in trials if t.failure_class is FailureClass.VERIFIER_UNSTABLE
     )
+    unstable_retries = {t.trial_id: store.retries_after_unstable(t) for t in trials}
     tampered = sorted(
         {path for t in trials for path in ((t.verification or {}).get("tampered") or [])}
     )
@@ -797,6 +798,7 @@ def build_summary(store: Store, settings: Settings, run: Run) -> dict[str, Any]:
         "cost_display": display_cost(cost, cost_status),
         "verifier_repeats": verifier_repeats,
         "verifier_unstable_trials": unstable,
+        "retries_after_unstable": sum(unstable_retries.values()),
         "tampered_paths": tampered,
         "missing_evidence_trials": [
             t.trial_id for t in terminal if not t.evidence
@@ -846,6 +848,8 @@ def build_summary(store: Store, settings: Settings, run: Run) -> dict[str, Any]:
         "verification": {
             "repeats_per_trial": run.spec.verification.repeats,
             "unstable_trials": unstable,
+            "retries_after_unstable": sum(unstable_retries.values()),
+            "retry_limit_after_unstable": run.spec.retries.max_infra,
             "detail": [
                 {
                     "trial_id": t.trial_id,
@@ -855,6 +859,7 @@ def build_summary(store: Store, settings: Settings, run: Run) -> dict[str, Any]:
                     ],
                     "excluded": t.excluded,
                     "failure_class": t.failure_class.value,
+                    "retries_after_unstable": unstable_retries[t.trial_id],
                 }
                 for t in trials
             ],
@@ -1111,11 +1116,18 @@ def render_markdown(summary: dict[str, Any], run: Run) -> str:
     lines.append("")
     lines.append(f"- Repeats per scored trial: {summary['verification']['repeats_per_trial']}")
     lines.append(f"- Verifier-unstable trials: {summary['verification']['unstable_trials']}")
+    lines.append(
+        "- Manual retries after a verifier-unstable result: "
+        f"**{summary['verification']['retries_after_unstable']}** "
+        f"(limit per trial: {summary['verification']['retry_limit_after_unstable']})"
+    )
     for item in summary["verification"]["detail"]:
-        if item["verdicts"]:
+        retried = item["retries_after_unstable"]
+        if item["verdicts"] or retried:
             lines.append(
-                f"  - `{item['trial_id']}`: {item['confidence']} "
+                f"  - `{item['trial_id']}`: {item['confidence'] or 'no verdict'} "
                 f"({'excluded' if item['excluded'] else 'scored'})"
+                + (f", retried {retried} time(s) after an unstable result" if retried else "")
             )
     lines.append("")
     lines.append("## Recovery and automation audit")

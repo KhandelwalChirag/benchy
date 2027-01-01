@@ -64,7 +64,7 @@ process-runtime / no-git fallback. See
 | Agent env | base image + setup | `environment/Dockerfile` |
 | What crosses the boundary | a patch string | declared artifact paths |
 | Verifier env | fresh copy of the agent env | `tests/Dockerfile` |
-| Verdict source | test command exit code | `reward.txt` (fallback: exit code) |
+| Verdict source | test command exit code | `reward.txt` (missing or invalid: excluded) |
 | Gold for health | patch + protected test files | `solution/` script |
 | Tamper signal | protected file modified/deleted | artifact path contents (Harbor smaller surface) |
 

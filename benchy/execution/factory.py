@@ -628,6 +628,26 @@ class GroupManager:
             # (base image id, harness content) with the harness preinstalled.
             # Verifier groups never need it. A build failure is loud (INFRA_ENV
             # in the executor); the trial never silently runs harness-less.
+            # Deriving git runs a `docker build` on the ordinary network. For an
+            # agent-written harness layer that would execute its programs there,
+            # so git goes underneath it instead of on top.
+            git_first = "agent_setup" in dict((harness_manifest or {}).get("metadata") or {})
+            if requires_patch and git_first:
+                try:
+                    prepared_git = self._prepare_git_image(base_image=base_image)
+                except Exception as exc:  # noqa: BLE001 - always an infra failure
+                    record.state = "FAILED"
+                    self.store.save_group(record)
+                    if isinstance(exc, HarnessImageError):
+                        raise
+                    raise HarnessImageError(
+                        f"could not prepare the git-capable image from "
+                        f"{base_image!r} for patch collection: {exc}",
+                        base_image=base_image,
+                        detail=str(exc),
+                    ) from exc
+                base_image = prepared_git.tag
+                git_image = prepared_git.to_dict()
             if (
                 harness_manifest
                 and purpose in {"agent", "probe", "probe-repro", "health"}
@@ -661,7 +681,7 @@ class GroupManager:
             # A failed derivation is an infra failure like a failed harness
             # build, and the stored group is marked FAILED so it cannot be
             # mistaken for one that is still being provisioned.
-            if requires_patch:
+            if requires_patch and not git_first:
                 try:
                     prepared_git = self._prepare_git_image(base_image=base_image)
                 except Exception as exc:  # noqa: BLE001 - always an infra failure

@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import fnmatch
 import json
+import math
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -442,9 +443,11 @@ def _parse_verdict_file(text: str) -> Optional[Verdict]:
         return Verdict.FAIL
     try:
         number = float(value.splitlines()[0])
-        return Verdict.PASS if number > 0 else Verdict.FAIL
     except (ValueError, IndexError):
         return None
+    if not math.isfinite(number):
+        return None
+    return Verdict.PASS if number > 0 else Verdict.FAIL
 
 
 class VerificationService:
@@ -496,6 +499,7 @@ class VerificationService:
         environment_digest = ""
         results: list[RepeatResult] = []
         tampered: list[str] = []
+        verdict_problem = ""
 
         for index in range(1, max(1, repeats) + 1):
             started = time.time()
@@ -612,13 +616,24 @@ class VerificationService:
                     exit_code = 124
                 verdict_file = verification.get("verdict_file") or verification.get("reward_file")
                 verdict: Optional[Verdict] = None
+                problem = ""
                 if verdict_file:
+                    # A declared verdict file is the only source of the verdict.
+                    # The exit status never stands in for a missing or unreadable
+                    # one: that is a broken verifier, not a pass or a model loss.
+                    state = "missing"
                     try:
                         if group.exists(str(verdict_file)):
+                            state = "not a recognised verdict"
                             verdict = _parse_verdict_file(group.get_text(str(verdict_file)))
-                    except Exception:
-                        verdict = None
-                if verdict is None:
+                    except Exception as exc:  # noqa: BLE001 - becomes evidence
+                        state = f"unreadable ({exc})"
+                    if verdict is None:
+                        verdict = Verdict.ERROR
+                        problem = f"declared verdict file {verdict_file} is {state}"
+                        verdict_problem = problem
+                        output += f"\nbenchy: {problem} (exit status {exit_code})"
+                else:
                     verdict = Verdict.PASS if exit_code == 0 else Verdict.FAIL
                 if flaky_sequence:
                     override = flaky_sequence[(index - 1) % len(flaky_sequence)]
@@ -636,7 +651,8 @@ class VerificationService:
                             f"mode={mode} verifier_image={verifier_image}"
                             if verifier_build
                             else f"mode={mode}"
-                        ),
+                        )
+                        + (f"; {problem}" if problem else ""),
                     )
                 )
                 if index == 1 and hasattr(group, "tree_hash"):
@@ -692,5 +708,6 @@ class VerificationService:
             repeats=results,
             tampered=tampered,
             environment_digest=environment_digest,
-            detail="verifier could not produce a judgement",
+            detail="verifier could not produce a judgement"
+            + (f": {verdict_problem}" if verdict_problem else ""),
         )

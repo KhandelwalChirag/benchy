@@ -8,7 +8,6 @@ from __future__ import annotations
 import io
 import os
 import shutil
-import subprocess
 import tarfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,7 +21,6 @@ from benchy.benchmark_sources.compat import Host, counts_by_class, starter_order
 from benchy.benchmark_sources.download import download_verified, install_release, sha256_file
 from benchy.benchmark_sources.health import HealthRunner
 from benchy.benchmark_sources.release import TERMINAL_BENCH_4_1, Release
-from benchy.benchmarks import _require_verdict_file
 from benchy.config import Settings
 from benchy.kernel.tasks.terminal_bench import load_terminal_bench
 from benchy.store import Store
@@ -455,25 +453,13 @@ def test_official_limits_and_separate_verifier_resources_are_kept(tmp_path):
     assert agent != verifier and str(task) not in agent + verifier
 
 
-def test_release_commands_restore_the_image_path(tmp_path):
+def test_release_commands_are_the_official_ones(tmp_path):
+    """The sandbox supplies the image PATH and the verifier requires the reward
+    file, so release tasks need no command of their own."""
     task = write_task(tmp_path, "alpha")
     loaded, gold = load_terminal_bench(task, image_dir=tmp_path / "images")
-    for command in (loaded.verification["verify_command"], gold["gold_command"]):
-        assert "/proc/1/environ" in command and command.rstrip().endswith(".sh")
-
-    plain, plain_gold = load_terminal_bench(task)
-    assert plain.verification["verify_command"] == "bash /tests/test.sh"
-    assert plain_gold["gold_command"] == "bash /solution/solve.sh"
-
-
-@pytest.mark.skipif(shutil.which("bash") is None or os.name == "nt", reason="needs bash")
-def test_a_verifier_that_writes_no_verdict_cannot_pass(tmp_path):
-    verdict = tmp_path / "reward.txt"
-    command = _require_verdict_file("true", str(verdict))
-    assert subprocess.run(["bash", "-c", command], capture_output=True).returncode == 70
-
-    command = _require_verdict_file(f"echo 0 > {verdict}", str(verdict))
-    assert subprocess.run(["bash", "-c", command], capture_output=True).returncode == 0
+    assert loaded.verification["verify_command"] == "bash /tests/test.sh"
+    assert gold["gold_command"] == "bash /solution/solve.sh"
 
 
 def test_names_and_cli():

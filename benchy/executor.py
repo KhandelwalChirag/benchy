@@ -696,6 +696,15 @@ class TrialExecutor:
                     "install": dict(getattr(group, "harness_install", {}) or {}),
                 })
             return
+        if "agent_setup" in (manifest.manifest.get("metadata") or {}):
+            # Installing here would run agent-written steps on the trial network.
+            raise InfraFailure(
+                FailureClass.POLICY_BLOCKED,
+                "this harness came from agent setup, so its install steps only run in the "
+                "restricted image build. Use the Docker runtime with "
+                "BENCHY_HARNESS_IMAGE_PREPARE=1.",
+                retryable=False,
+            )
         workdir = install.get("workdir") or "/workspace"
         timeout = int(install.get("timeout_s") or 900)
         if isinstance(group, LocalGroup):

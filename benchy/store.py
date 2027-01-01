@@ -53,7 +53,7 @@ from benchy.errors import Conflict, NotFound
 from benchy.gate_diagnostics import classify_gate_report
 from benchy.gateway import TOKEN_PREFIX, redact_tokens
 from benchy.hashing import canonical_json, now, sha256_json
-from benchy.states import LeaseStatus, ManifestStatus, RunStatus, TrialState
+from benchy.states import FailureClass, LeaseStatus, ManifestStatus, RunStatus, TrialState
 
 # SQL twin of domain.is_scored_measurement.
 _SCORED_SQL = (
@@ -1929,8 +1929,24 @@ class Store:
             self._notify()
         return ok
 
+    def retries_after_unstable(self, trial: Trial) -> int:
+        """Manual retries since this trial first had a VERIFIER_UNSTABLE result.
+
+        Counted from the ``trial.superseded`` events, so a later attempt that
+        fails differently does not start the count again.
+        """
+        seen = [
+            (event.data or {}).get("failure_class")
+            for event in self.list_events(
+                trial.run_id, kind="trial.superseded", trial_id=trial.trial_id, limit=100000
+            )
+        ]
+        unstable = FailureClass.VERIFIER_UNSTABLE.value
+        return len(seen) - seen.index(unstable) if unstable in seen else 0
+
     def ensure_retryable(self, trial: Trial) -> None:
-        """Refuse to re-run a trial that is scored or still executing."""
+        """Refuse to re-run a trial that is scored or still executing, or to
+        keep re-rolling one whose verifier disagreed with itself."""
         if is_scored_measurement(trial.verdict, trial.excluded, trial.failure_class):
             verdict = trial.verdict.value if trial.verdict else trial.failure_class.value
             raise Conflict(
@@ -1941,6 +1957,17 @@ class Store:
         if trial.state in {TrialState.PENDING, TrialState.PROVISIONING, TrialState.READY,
                            TrialState.RUNNING, TrialState.COLLECTING, TrialState.VERIFYING}:
             raise Conflict(f"trial {trial.trial_id} is already active ({trial.state.value})")
+        used = self.retries_after_unstable(trial)
+        if used or trial.failure_class is FailureClass.VERIFIER_UNSTABLE:
+            with self._lock:
+                limit = self._max_infra_for_run(self._conn, trial.run_id, 2)
+            if used >= limit:
+                raise Conflict(
+                    f"trial {trial.trial_id} had an unstable verifier and has used "
+                    f"{used} of {limit} retries (the run's infrastructure retry limit). "
+                    "Retrying until it passes would not be a measurement; it stays excluded. "
+                    "Fix the verifier and start a new run."
+                )
 
     def requeue_trial(self, trial_id: str, *, reason: str) -> bool:
         with self._tx() as c:
@@ -1966,6 +1993,11 @@ class Store:
                     "failure_class": trial.failure_class.value,
                     "excluded": trial.excluded,
                     "exclude_reason": trial.exclude_reason,
+                    "confidence": (trial.verification or {}).get("confidence", ""),
+                    "verdicts": [
+                        r.get("verdict")
+                        for r in (trial.verification or {}).get("repeats") or []
+                    ],
                     "cost_usd": trial.cost_usd,
                     "evidence": dict(trial.evidence or {}),
                 },

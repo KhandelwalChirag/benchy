@@ -172,6 +172,9 @@ class HarnessImagePlan:
     install: HarnessInstallPlan
     dockerfile: str
     cache_key: str
+    # Set for agent-written build steps: the network they must be built under.
+    build_network: Optional[dict[str, Any]] = None
+    build_memory_mb: int = 4096
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -223,6 +226,31 @@ def harness_family(manifest: Mapping[str, Any]) -> str:
     if name in _PACKAGE_BY_FAMILY:
         return name
     return name
+
+
+def agent_build_network(manifest: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """The network recorded by agent setup, or ``None`` for any other manifest.
+
+    A manifest from agent setup whose record cannot be read is refused: its
+    build steps were written by an agent and must not get the ordinary network.
+    """
+    metadata = _manifest_metadata(manifest)
+    if "agent_setup" not in metadata:
+        return None
+    record = metadata["agent_setup"]
+    record = record if isinstance(record, Mapping) else {}
+    policy, hosts = record.get("network"), record.get("allowed_hosts")
+    if policy == "public":
+        return {"policy": "public"}
+    if policy == "restricted" and (
+        hosts is None
+        or (isinstance(hosts, (list, tuple)) and all(isinstance(h, str) for h in hosts))
+    ):
+        return {"policy": "restricted", **({} if hosts is None else {"allowed_hosts": list(hosts)})}
+    raise HarnessImageError(
+        f"harness {manifest.get('name')!r} comes from agent setup but records no usable "
+        f"build network policy ({policy!r}); refusing to build it. Run setup again."
+    )
 
 
 def _usable_version(version: Any) -> bool:
@@ -513,6 +541,10 @@ def harness_image_identity(
     # A non-root base adds a restore instruction to the Dockerfile, so it must
     # also change the tag; a root base renders exactly the pre-fix text.
     identity.update(_user_identity(base_user))
+    # Also keeps an image built earlier on the ordinary network from being reused.
+    network = agent_build_network(manifest)
+    if network:
+        identity["build_network"] = network
     # §1.5: the overlay is the install layer, so two overlays never share a
     # cached image. The key is additive: without an overlay the payload is
     # byte-identical to the pre-overlay identity, which is E2b's Leg A baseline.
@@ -833,6 +865,9 @@ def prepare_harness_image(
                     str(base_image), install, base_user=exec_user, overlay_runs=overlay_runs
                 ),
                 cache_key=sha256_json(identity),
+                build_network=identity.get("build_network"),
+                # What the setup check built with.
+                build_memory_mb=int((manifest.get("resources") or {}).get("memory_mb") or 4096),
             )
             (context / "Dockerfile").write_text(plan.dockerfile, encoding="utf-8")
             if plan.install.needs_source:
@@ -1161,6 +1196,12 @@ def build_docker_harness_image(
     timeout_s: int = DEFAULT_HARNESS_BUILD_TIMEOUT_S,
 ) -> None:
     """Build a derived harness image from a prepared context."""
+    if plan.build_network:
+        # `docker build` cannot be held to that policy, so build in a container.
+        from benchy.agent_setup.engine_build import build_restricted_image
+
+        build_restricted_image(plan, context, timeout_s=timeout_s)
+        return
     proc = _docker(
         "build",
         "-t",

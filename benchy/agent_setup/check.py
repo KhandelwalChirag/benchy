@@ -449,7 +449,10 @@ def clean_check(
         gates.add("no_task_mutation", unchanged, "the source checkout is unchanged")
         manifest.metadata["agent_setup"].update(
             images=images, ablation=ablation, adapter_files=dict(recipe.adapter_files),
-            network=network.policy.name, source_notes=tree.notes[:50], limitations=list(LIMITATIONS))
+            network=network.policy.name,
+            allowed_hosts=(None if network.policy.allowed_hosts is None
+                           else list(network.policy.allowed_hosts)),
+            source_notes=tree.notes[:50], limitations=list(LIMITATIONS))
         report = HarnessGateReport(manifest_id=manifest.manifest_id, checks=gates.checks(),
                                    verdict="pass")
         return result(True, "all gates passed", manifest=manifest, report=report)

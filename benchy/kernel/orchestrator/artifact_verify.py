@@ -147,14 +147,18 @@ def run_artifact_verifier(
         result = verifier.exec(verify_command, timeout=timeout)
 
         verdict_text = ""
-        if verdict_file and verifier.exists(verdict_file):
+        normalized = ""
+        missing = ""
+        if not verdict_file:
+            # No reward file declared: the verifier's exit status is the verdict.
+            verdict = Verdict.PASS if result.ok else Verdict.FAIL
+        elif verifier.exists(verdict_file):
             verdict_text = verifier.get_text(verdict_file)
             verdict, normalized = _parse_reward(verdict_text)
         else:
-            # No reward file configured/present: the verifier's exit status is
-            # the verdict. (Terminal-Bench tasks always write a reward file.)
-            verdict = Verdict.PASS if result.ok else Verdict.FAIL
-            normalized = ""
+            # Declared but absent: the verifier broke. Never PASS or MODEL_FAIL.
+            verdict = Verdict.ERROR
+            missing = f"\nbenchy: declared verdict file {verdict_file} is missing"
 
         evidence: dict[str, str] = {}
         if verifier.exists("/logs/verifier"):
@@ -174,7 +178,7 @@ def run_artifact_verifier(
             failure_class = FailureClass.VERIFIER
         return ArtifactOutcome(
             verdict=verdict,
-            output=result.combined_output(),
+            output=result.combined_output() + missing,
             verdict_text=normalized,
             duration_s=result.duration_s,
             copied=copied,

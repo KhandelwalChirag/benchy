@@ -10,7 +10,8 @@ peer is the relay container, which
 * relays ``http://benchy-gateway:8080`` to the Benchy process over its
   ``docker run -i`` pipe, so no port is opened on the host.
 
-Not covered: ``docker build`` and trials in the engine do not use this network.
+The engine builds these recipes' images on it too (:mod:`.engine_build`).
+Not covered: trials in the engine do not use this network.
 """
 
 from __future__ import annotations
