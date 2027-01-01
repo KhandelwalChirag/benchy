@@ -60,30 +60,8 @@ const state = {
   selectedTrial: null,
   filter: "all",
   tab: "overview",
-  setup: {
-    step: 1,
-    options: null,
-    optionsAt: 0,
-    optionsError: "",
-    optionsPromise: null,
-    form: blankSetupForm(),
-    sessionId: "",
-    session: null,
-    editMode: false,
-    starting: false,
-    creating: false,
-    startError: "",
-    formError: "",
-    errorFields: {},
-    startedAt: 0,
-    poll: null,
-    pollSession: "",
-    focusStep: false,
-    resumeLoading: false,
-    resumeError: "",
-    finished: false,
-    test: { loading: false, result: null, error: "" },
-  },
+  // Filled by resetSetupState(); the rest of a setup view starts empty.
+  setup: { options: null, optionsAt: 0, optionsError: "", optionsPromise: null, form: blankSetupForm(), editMode: false, sessionId: "", session: null },
   wizard: { step: 1, source: null, agent: null, harness: null, busy: false, edit: false, extraGate: false },
   handoff: {
     repoUrl: "", commit: "", subdir: ".", family: "terminal-bench",
@@ -108,7 +86,7 @@ const short = (value, n = 12) => {
 };
 const fmtNum = (n) => Number(n ?? 0).toLocaleString("en-US");
 const fmtMoney = (n, known = true) => {
-  if (!known) return "unknown";
+  if (!known) return "Unknown";
   const v = Number(n ?? 0);
   if (v === 0) return "$0.00";
   if (v < 0.01) return "$" + v.toFixed(4);
@@ -121,14 +99,14 @@ const costStatusOf = (value, fallbackKnown = true) => {
 };
 const fmtCost = (n, status, fallbackKnown = true) => {
   const s = costStatusOf(status, fallbackKnown);
-  if (s === "UNKNOWN") return "unknown";
+  if (s === "UNKNOWN") return "Unknown";
   if (s === "KNOWN_FREE") return "$0.00 free";
   return fmtMoney(n, true);
 };
 const costBadge = (status) => {
   const s = costStatusOf(status);
   const cls = s === "UNKNOWN" ? "warn" : "pass";
-  const label = s === "UNKNOWN" ? "unknown" : s === "KNOWN_FREE" ? "known free" : "priced";
+  const label = s === "UNKNOWN" ? "Unknown" : s === "KNOWN_FREE" ? "known free" : "priced";
   return `<span class="badge ${cls}">${label}</span>`;
 };
 const costStatusLabel = (status) => {
@@ -2249,80 +2227,58 @@ function renderOnboard(gen = state.generation) {
   const app = pageHost(gen);
   if (!app) return;
   const step = w.harness ? (w.harness.status === "frozen" ? 4 : 3) : w.source ? 2 : 1;
-  app.innerHTML = `
-    <div class="page-head"><div><h1>Connect a harness</h1><p class="sub">Check a repository and freeze its run configuration.</p></div><div class="flex gap-8"><a class="btn" href="#/harnesses">All harnesses</a></div></div>
-    <div class="stepper">${[["1", "Connect"], ["2", "Review"], ["3", "Gates"], ["4", "Freeze"]].map(([n, label], i) => `<div class="step ${step === i + 1 ? "active" : step > i + 1 ? "done" : ""}"><span class="n">${step > i + 1 ? "✓" : n}</span>${label}</div>`).join("")}</div>
+  app.innerHTML = `<div class="progress-view">
+    <div class="page-head"><div><h1>Check a harness</h1><p class="sub">Optional: <a class="link" href="#/setup">New evaluation</a> does this for you. Use this page to read or edit the manifest yourself.</p></div><a class="btn btn-ghost" href="#/harnesses">All harnesses</a></div>
     <div id="wizard-host">${wizardView(step)}</div>
-  `;
+  </div>`;
   bindWizard(step);
 }
 
 function wizardView(step) {
   const w = state.wizard;
   if (w.busy) {
-    return `<div class="panel panel-body"><div class="loading-line"><span class="spinner"></span> ${esc(w.busyLabel || "working")}…</div><div class="muted small">Onboarding runs in this process. Cloning, installing, and the smoke task can take a minute. Gate logs are kept as evidence.</div></div>`;
+    return `<div class="now" role="status"><span class="spinner" aria-hidden="true"></span><div><strong>${esc(human(w.busyLabel || "working"))}…</strong><span>Cloning, installing and the trial task can take a minute. The logs are kept as evidence.</span></div></div>`;
   }
   if (step === 1) {
-    return `<div class="split-even">
-      <div class="card">
-        <div class="card-title">Repository</div><div class="card-sub mb-16">Public HTTPS URL, exact commit recommended. For a private repo use a token-backed mirror in v2.</div>
-        <div class="field"><label for="repo-url">Repository URL</label><input id="repo-url" type="text" placeholder="https://github.com/org/harness" value="${esc(w.repoUrl || "")}" /><div class="hint">Fixture: <button class="link" style="background:none;border:0;padding:0" data-fixture>use the demo harness</button> · no network required.</div></div>
-        <div class="form-row"><div class="field"><label for="repo-commit">Commit / branch</label><input id="repo-commit" type="text" placeholder="40-hex SHA, branch, or empty for HEAD" value="${esc(w.commit || "")}" /></div><div class="field"><label for="repo-subdir">Subdirectory</label><input id="repo-subdir" type="text" value="${esc(w.subdir || ".")}" /></div></div>
-        <div class="field"><label for="repo-family">Benchmark family hint</label><select id="repo-family"><option value="terminal-bench">Terminal-Bench</option><option value="swe-bench">SWE-bench</option><option value="custom">Custom suite</option></select><div class="hint">A hint only; gates decide what the manifest can run.</div></div>
-        <button class="btn btn-primary" id="scan-btn">Scan repository</button>
-      </div>
-      <div class="card">
-        <div class="kicker">What onboarding does</div>
-        <ol class="muted small" style="padding-left:18px;line-height:1.9">
-          <li>Clone the exact commit into a probe sandbox.</li>
-          <li>Inventory README, package files, entrypoints, CI, env names.</li>
-          <li>Bounded agent proposes install, entrypoint, headless flags, model contract, artifacts, resources.</li>
-          <li>Nine required gates run: clone, install, reproducible build, headless boot, one task, gateway transcript, clean exit, no task mutation, resources.</li>
-          <li>Freeze only when every required gate passes.</li>
-        </ol>
-        <div class="notice info mt-16"><div><strong>Agents propose, gates dispose.</strong> A prompt injection cannot grant a missing tool: the write, test-edit, verifier-edit, gold-read, and control-plane verbs do not exist.</div></div>
-        <div class="notice warn mt-8"><div><strong>Local process mode is not a security boundary.</strong> Docker mode is the isolated runtime. The run report labels which runtime was used.</div></div>
-      </div>
-    </div>`;
+    return `<div class="field"><label for="repo-url">Repository URL</label>
+        <div class="ask-row"><input id="repo-url" type="text" autocomplete="off" spellcheck="false" placeholder="https://github.com/org/harness" value="${esc(w.repoUrl || "")}" /><button type="button" class="btn btn-primary" id="scan-btn">Scan repository</button></div>
+        <div class="hint">An https address or a folder on this computer. <button type="button" class="link link-button" data-fixture>Use the demo harness</button>, no network needed.</div></div>
+      <details class="quiet-details"><summary>Advanced</summary>
+        <div class="form-row-3 mt-12"><div class="field"><label for="repo-commit">Commit or branch</label><input id="repo-commit" type="text" placeholder="latest" value="${esc(w.commit || "")}" /></div><div class="field"><label for="repo-subdir">Subdirectory</label><input id="repo-subdir" type="text" value="${esc(w.subdir || ".")}" /></div>
+        <div class="field"><label for="repo-family">Benchmark family hint</label><select id="repo-family">${SETUP_FAMILIES.map(([value, label]) => `<option value="${value}" ${w.family === value ? "selected" : ""}>${label}</option>`).join("")}</select></div></div>
+      </details>
+      <details class="quiet-details"><summary>What the scan does</summary>
+        <p class="hint mt-8">It copies the exact commit into a sandbox, proposes how to install and run it, then runs nine fixed checks. The manifest is frozen only when every required check passes. The agent cannot edit benchmark tests, the verifier or expected outputs.</p>
+        <p class="hint mt-8">Local process mode is not a security boundary; Docker is the isolated runtime, and each report says which was used.</p>
+      </details>`;
   }
   const h = w.harness;
   const gates = h.gates || h.gate_report?.checks || [];
   const passed = h.status === "frozen" || h.status === "gated";
   const manifestText = JSON.stringify(h.manifest || {}, null, 2);
-  if (step === 2 || step === 3 || step === 4) {
-    return `<div class="split">
-      <div>
-        <div class="card">
-          <div class="flex between center wrap gap-8"><div><div class="kicker">Manifest</div><div class="card-title">${esc(h.name)} <span class="faint">${esc(h.version)}</span></div><div class="card-sub">${esc(h.manifest_id)} · ${esc(h.status)}</div></div><div class="confidence" style="min-width:170px"><span class="small">${Math.round((h.confidence || 0) * 100)}% confidence</span><div class="bar"><i style="width:${Math.round((h.confidence || 0) * 100)}%"></i></div></div></div>
-          <div class="flex gap-8 mt-16 wrap">${badge(h.status)} ${h.manifest?.capabilities?.network ? '<span class="badge plain">network</span>' : '<span class="badge plain">no egress</span>'} <span class="badge plain">${esc(h.manifest?.headless?.stdin || "closed")} stdin</span><span class="badge plain">${esc(h.engine || "process")}</span></div>
-          ${h.unresolved?.length ? `<div class="notice warn mt-16"><div>${h.unresolved.map(esc).join("<br/>")}</div></div>` : ""}
-          ${h.unsupported_reason ? `<div class="notice danger mt-16"><div><strong>Unsupported:</strong> ${esc(h.unsupported_reason)}</div></div>` : ""}
-        </div>
-        <div class="card mt-16">
-          <div class="flex between center"><div class="kicker">Proposed manifest</div><button class="btn btn-small" id="edit-manifest">${w.edit ? "Cancel edit" : "Edit JSON"}</button></div>
-          ${w.edit ? `<textarea id="manifest-edit" class="mt-8" spellcheck="false" aria-label="Harness manifest JSON">${esc(manifestText)}</textarea><div class="flex gap-8 mt-8"><button class="btn btn-primary btn-small" id="retry-gates">Save & re-run gates</button><span class="muted tiny">A human edit is allowed; the agent cannot edit benchmark content.</span></div>` : `<pre class="codeblock mt-8" style="max-height:310px">${esc(manifestText.slice(0, 16000))}</pre>`}
-        </div>
-        <div class="card mt-16"><div class="kicker">Onboarding report</div><div class="mt-8">${mdToHtml(h.report_md || "")}</div></div>
-      </div>
-      <div>
-        <div class="card">
-          <div class="flex between center"><div class="kicker">Required gates</div><span class="badge ${passed ? "pass" : "fail"}">${passed ? "all passed" : "blocked"}</span></div>
-          <div class="gate-list mt-12">${gates.map((g) => `<div class="gate-row" data-gate="${esc(g.id || g.gate_id)}" style="cursor:pointer" title="Open gate log"><span class="gate-dot ${esc(g.status)}">${g.status === "pass" ? "✓" : g.status === "fail" ? "×" : "·"}</span><div><div class="gate-name">${esc(g.id || g.gate_id)} ${g.required ? "" : '<span class="faint">(optional)</span>'}</div><div class="gate-detail">${esc(g.detail || "")}</div></div></div>`).join("") || '<div class="muted small">No gate report.</div>'}</div>
-        </div>
-        <div class="card mt-16">
-          <div class="kicker">Source</div>
-          <div class="small mt-8"><div class="flex between gap-8"><span class="muted">repo</span><span class="mono tiny truncate">${esc(w.source?.repo_url || "")}</span></div><div class="flex between gap-8 mt-4"><span class="muted">commit</span><span class="mono tiny">${short(w.source?.commit, 16)}</span></div><div class="flex between gap-8 mt-4"><span class="muted">license</span><span class="mono tiny">${esc(w.source?.license || "unknown")}</span></div></div>
-          <button class="btn btn-small mt-12" data-copy="${esc(w.source?.commit || "")}">Copy commit</button>
-        </div>
-        <div class="card mt-16">
-          <div class="kicker">Next</div>
-          ${h.status === "frozen" ? `<div class="notice ok mt-8"><div>Manifest frozen. It is immutable and can be cited by a run.</div></div><a class="btn btn-primary btn-wide mt-12" href="#/new-run?harness=${encodeURIComponent(h.manifest_id)}&benchmark=${encodeURIComponent(w.benchmark || "")}">Create a run →</a>` : h.status === "gated" ? `<button class="btn btn-primary btn-wide" id="freeze-btn">Freeze manifest</button><div class="muted tiny mt-8">Freezing records the content hash and enables benchmark selection.</div>` : `<div class="notice danger mt-8"><div>The manifest did not pass all required gates. Edit it and re-run gates, or choose another commit.</div></div><button class="btn btn-wide mt-12" id="retry-only">Re-run gates</button>`}
-          <a class="btn btn-ghost btn-wide mt-8" href="#/onboard" id="restart-wizard">Scan another repo</a>
-        </div>
-      </div>
-    </div>`;
-  }
-  return "";
+  const next = h.status === "frozen"
+    ? `<p class="hint">Frozen: it cannot change and a run can cite it.</p><a class="btn btn-primary" href="#/new-run?harness=${encodeURIComponent(h.manifest_id)}&benchmark=${encodeURIComponent(w.benchmark || "")}">Create a run</a>`
+    : h.status === "gated"
+      ? `<p class="hint">All required checks passed. Freezing records the content hash so a run can use it.</p><button type="button" class="btn btn-primary" id="freeze-btn">Freeze manifest</button>`
+      : `<p class="hint">A required check failed. Open it below for its log, then edit the manifest or choose another commit.</p><button type="button" class="btn btn-primary" id="retry-only">Re-run checks</button>`;
+  return `
+    <div class="now"><div class="grow"><strong>${esc(h.name)} <span class="muted">${esc(h.version)}</span></strong><span>${passed ? "Passed the required checks" : "Blocked by a check"} · ${Math.round((h.confidence || 0) * 100)}% confidence · ${h.manifest?.capabilities?.network ? "uses the network" : "no network"}</span></div>${badge(h.status)}</div>
+    ${h.unresolved?.length ? `<div class="notice warn mt-16"><div>${h.unresolved.map(esc).join("<br/>")}</div></div>` : ""}
+    ${h.unsupported_reason ? `<div class="notice danger mt-16"><div><strong>Unsupported:</strong> ${esc(h.unsupported_reason)}</div></div>` : ""}
+    <div class="mt-16">${next}</div>
+    <div class="section-head"><h2>Required checks</h2></div>
+    <div class="gate-list">${gates.map((g) => `<button type="button" class="gate-row" data-gate="${esc(g.id || g.gate_id)}" title="Open the check log"><span class="gate-dot ${esc(g.status)}" aria-hidden="true">${g.status === "pass" ? "✓" : g.status === "fail" ? "×" : "·"}</span><span class="grow"><span class="gate-name">${esc(g.id || g.gate_id)} <span class="sr-only">${esc(g.status)}</span>${g.required ? "" : '<span class="faint">(optional)</span>'}</span><span class="gate-detail">${esc(g.detail || "")}</span></span></button>`).join("") || '<div class="muted small">No check report.</div>'}</div>
+    <details class="quiet-details" ${w.edit ? "open" : ""}><summary>Manifest</summary>
+      <p class="hint mono mt-8">${esc(h.manifest_id)} · ${esc(h.engine || "process")} · ${esc(h.manifest?.headless?.stdin || "closed")} stdin</p>
+      <button type="button" class="btn btn-small mt-8" id="edit-manifest">${w.edit ? "Cancel edit" : "Edit JSON"}</button>
+      ${w.edit ? `<textarea id="manifest-edit" class="mt-8" spellcheck="false" aria-label="Harness manifest JSON">${esc(manifestText)}</textarea><div class="flex gap-8 mt-8 wrap center"><button type="button" class="btn btn-small" id="retry-gates">Save and re-run checks</button><span class="muted tiny">Your edit is allowed; the agent cannot edit benchmark content.</span></div>` : `<pre class="codeblock mt-8" style="max-height:310px">${esc(manifestText.slice(0, 16000))}</pre>`}
+    </details>
+    <details class="quiet-details"><summary>Onboarding report</summary><div class="mt-8">${mdToHtml(h.report_md || "")}</div></details>
+    <details class="quiet-details"><summary>Source</summary>
+      <dl class="facts"><div><dt>Repository</dt><dd>${esc(w.source?.repo_url || "")}</dd></div><div><dt>Commit</dt><dd class="mono">${esc(short(w.source?.commit, 16))}</dd></div><div><dt>License</dt><dd>${esc(w.source?.license || "Unknown")}</dd></div></dl>
+      <button type="button" class="btn btn-small mt-8" data-copy="${esc(w.source?.commit || "")}">Copy commit</button>
+    </details>
+    <a class="btn btn-ghost mt-16" href="#/onboard" id="restart-wizard">Scan another repository</a>`;
 }
 
 function bindWizard(step) {
@@ -2408,33 +2364,57 @@ async function freezeHarness() {
 
 /* ------------------------------------------------------------------ */
 /* guided evaluation setup (#/setup)                                  */
+/* One page, four answers: harness repository, benchmarks, API key,   */
+/* model. Everything else has a default and lives under Advanced.     */
 /* ------------------------------------------------------------------ */
-const SETUP_STEP_LABELS = ["Repository", "Benchmark", "Model", "Assistant", "Review"];
 // Server-owned setup job phases (benchy/setup.py SETUP_PHASES). The UI never
-// invents a phase: it renders session.job.phase from the API.
+// invents a phase: it renders session.job.phase from the API. "First trial"
+// after them is read from the run the job queued.
 const SETUP_PHASE_ORDER = ["resolving", "cloning", "gates", "freeze", "plan", "queued"];
 const SETUP_PHASE_LABELS = {
-  resolving: "Resolve repository and exact commit",
-  cloning: "Clone or check out the resolved commit",
-  gates: "Run onboarding gates",
-  freeze: "Freeze the gated harness",
-  plan: "Plan the run",
-  queued: "Queue the run for the worker",
+  resolving: "Find the repository and commit",
+  cloning: "Download the code",
+  gates: "Build and check the harness",
+  freeze: "Lock the checked setup",
+  plan: "Plan the trials",
+  queued: "Queue the run",
 };
+const SETUP_FAMILIES = [["terminal-bench", "Terminal-Bench"], ["swe-bench", "SWE-bench"], ["custom", "Custom suite"]];
+const SETUP_OTHER_MODEL = "__other__";
+const SETUP_DEFAULT_USD = 5;
+/* Server validation field -> the control that fixes it. */
+const SETUP_SERVER_FIELDS = {
+  repo_url: "repo", commit: "commit", subdir: "subdir", benchmark_version_ids: "benchmarks",
+  task_ids: "benchmarks", scope: "benchmarks", provider: "model", model_ref: "model",
+  model_id: "model", base_url: "baseUrl", api_key: "key", api_key_env: "apiKeyEnv",
+  max_usd: "spend", trials_per_task: "trials", verification_repeats: "repeats",
+  max_prompt_tokens: "maxPrompt", max_completion_tokens: "maxCompletion",
+  max_wall_clock_s: "wallClock", concurrency: "concurrency", assistant_harness: "assistant",
+};
+const SETUP_PROBLEM_TARGETS = {
+  repo: "#setup-repo", benchmarks: "input[name=setup-version], input[name=setup-task]", key: "#setup-api-key",
+  model: "#setup-model-input, #setup-model-select", baseUrl: "#setup-base-url", apiKeyEnv: "#setup-api-key-env",
+  commit: "#setup-commit", subdir: "#setup-subdir", trials: "#setup-trials", repeats: "#setup-repeats",
+  spend: "#setup-max-usd", maxPrompt: "#setup-max-prompt", maxCompletion: "#setup-max-completion",
+  wallClock: "#setup-wall-clock", concurrency: "#setup-concurrency", assistant: "input[name=setup-assistant]",
+};
+const SETUP_ADVANCED_PROBLEMS = new Set(["commit", "subdir", "apiKeyEnv", "trials", "repeats", "maxPrompt", "maxCompletion", "wallClock", "concurrency", "assistant"]);
+
+const freshSetupView = () => ({
+  sessionId: "", session: null, editMode: false,
+  starting: false, creating: false, startError: "", errorFields: {}, problems: {},
+  startedAt: 0, poll: null, pollSession: "", resumeError: "", focusTitle: false,
+  watchRunId: "", run: null, runEvents: [],
+  open: { advanced: false, tasks: false, log: false },
+  spendTouched: false, lastUsd: SETUP_DEFAULT_USD, credentialNote: "",
+  repoCheck: { loading: false, result: null, error: "" },
+  test: { loading: false, result: null, error: "" },
+});
 
 function resetSetupState() {
   stopSetupPoll();
-  const options = state.setup.options;
-  const optionsAt = state.setup.optionsAt;
-  state.setup = {
-    step: 1, options, optionsAt, optionsError: "", optionsPromise: null,
-    form: blankSetupForm(), sessionId: "", session: null,
-    editMode: false,
-    starting: false, creating: false, startError: "", formError: "", errorFields: {},
-    startedAt: 0, poll: null, pollSession: "", focusStep: false,
-    resumeLoading: false, resumeError: "", finished: false,
-    test: { loading: false, result: null, error: "" },
-  };
+  const { options, optionsAt } = state.setup;
+  state.setup = { ...freshSetupView(), options, optionsAt, optionsError: "", optionsPromise: null, form: blankSetupForm() };
   ensureSetupDefaults();
 }
 
@@ -2452,17 +2432,13 @@ function ensureSetupDefaults() {
   }
   const provider = providers.find((p) => p.id === form.provider);
   const models = provider?.models || [];
-  if (!form.modelRef) {
-    const preferred = models.find((m) => m.model_id === "fixture-model") || models[0] || (opts.models || [])[0];
-    if (preferred) {
-      form.modelRef = preferred.ref || preferred.model_id;
-      form.modelMode = "configured";
-    } else {
-      form.modelMode = "custom";
-    }
+  if (!form.modelRef && form.modelMode !== "custom") {
+    const preferred = models.find((m) => m.model_id === "fixture-model") || models[0];
+    if (preferred) form.modelRef = preferred.ref || preferred.model_id;
+    else form.modelMode = "custom";
   }
   if (!form.baseUrl) form.baseUrl = selectedSetupModel()?.base_url || provider?.base_url || "";
-  if (!form.benchmarkIds.length && (opts.benchmark_versions || []).length) {
+  if (!form.benchmarkIds.length && !s.benchmarksTouched && (opts.benchmark_versions || []).length) {
     const versions = opts.benchmark_versions || [];
     // Prefer a healthy Terminal-Bench-style suite for the default fixture/demo
     // harness; the first healthy suite may be patch-mode and not executable by
@@ -2471,8 +2447,16 @@ function ensureSetupDefaults() {
       || versions.find((v) => v.health === "healthy")
       || versions[0];
     form.benchmarkIds = [first.benchmark_version_id];
-    form.taskIds = (first.tasks || []).map((task) => task.task_id);
   }
+  applySpendDefault();
+}
+
+/* An unknown price cannot honour a dollar limit, so the default follows the
+ * model until the person picks a limit themselves. */
+function applySpendDefault() {
+  const s = state.setup;
+  if (s.spendTouched || !s.options) return;
+  s.form.maxUsd = setupPriceStatus() === "UNKNOWN" ? null : SETUP_DEFAULT_USD;
 }
 
 function setupFormFromSession(session) {
@@ -2542,8 +2526,17 @@ function setupEstimated() {
 }
 
 function selectedSetupModel() {
+  const f = state.setup.form;
+  if (f.modelMode === "custom") return null;
   const models = state.setup.options?.models || [];
-  return models.find((m) => m.ref === state.setup.form.modelRef) || null;
+  return models.find((m) => m.ref === f.modelRef) || null;
+}
+
+/* KNOWN, KNOWN_FREE or UNKNOWN for the chosen model; never a price of zero by default. */
+function setupPriceStatus() {
+  const model = selectedSetupModel();
+  if (!model) return "UNKNOWN";
+  return costStatusOf(model.cost_status, model.price_known === true);
 }
 
 function setupUrlIdentity(value) {
@@ -2564,6 +2557,7 @@ function setupMatchesSelectedEndpoint() {
 
 function clearSetupCredentials() {
   const f = state.setup.form;
+  if (f.apiKey || f.apiKeyEnv) state.setup.credentialNote = "The key was cleared because the destination changed. Enter it again.";
   f.apiKey = "";
   f.apiKeyEnv = "";
   f.useEnvKey = false;
@@ -2616,13 +2610,13 @@ function setupTestDisabledReason() {
   const f = state.setup.form;
   const provider = setupProvider();
   const model = selectedSetupModel();
-  if (!f.provider) return "Select a provider first.";
-  if (!(model?.model_id || f.modelRef)) return "Choose or enter a model id.";
+  if (!f.provider) return "Choose a service first.";
+  if (!(model?.model_id || f.modelRef)) return "Enter a model id to test it.";
   if (f.useEnvKey && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.apiKeyEnv || "")) {
     return "Enter a valid environment variable name, or untick the environment option.";
   }
   if (!model?.endpoint_id && !(f.baseUrl || provider?.base_url)) {
-    return "A base URL is required before testing a new endpoint.";
+    return "Enter the server address to test it.";
   }
   return "";
 }
@@ -2646,10 +2640,10 @@ function setupConnectionPayload() {
 function setupTestNotice() {
   const test = state.setup.test || {};
   if (test.loading) {
-    return `<div class="notice info mt-8" id="setup-test-status" role="status"><div><span class="spinner"></span> Testing the catalog and one minimal chat completion…</div></div>`;
+    return `<div class="notice info" id="setup-test-status" role="status"><div><span class="spinner"></span> Testing the model list and one short reply…</div></div>`;
   }
   if (test.error) {
-    return `<div class="notice danger mt-8" id="setup-test-status" role="alert"><div><strong>Connection test could not run.</strong><div class="mt-4">${esc(test.error)}</div></div></div>`;
+    return `<div class="notice danger" id="setup-test-status" role="alert"><div><strong>Connection test could not run.</strong><div class="mt-4">${esc(test.error)}</div></div></div>`;
   }
   const r = test.result;
   if (!r) return "";
@@ -2657,360 +2651,1125 @@ function setupTestNotice() {
   const keyLabel = r.key?.present
     ? (r.key.source === "pasted" ? "pasted key used for this test only" : `key source ${r.key.source}`)
     : "no key (unauthenticated probe)";
-  return `<div class="notice ${cls} mt-8" id="setup-test-status" role="status">
+  return `<div class="notice ${cls}" id="setup-test-status" role="status">
     <div>
       <strong>${esc(r.title || (r.ok ? "Connection OK" : "Connection failed"))}</strong>
       <div class="mt-4">${esc(r.detail || "")}</div>
-      ${r.action ? `<div class="mt-4 small"><strong>Next:</strong> ${esc(r.action)}</div>` : ""}
+      ${r.action ? `<div class="mt-4"><strong>Next:</strong> ${esc(r.action)}</div>` : ""}
       <div class="muted tiny mt-4">${esc(r.provider || "")} · ${esc(r.model_id || "")} · ${esc(r.base_url || "")} · ${esc(keyLabel)}${r.http_status ? ` · HTTP ${esc(String(r.http_status))}` : ""}${r.failure_class ? ` · ${esc(r.failure_class)}` : ""}</div>
-      ${(r.warnings || []).length ? `<ul class="mt-4 small">${r.warnings.map((warning) => `<li>${esc(warning)}</li>`).join("")}</ul>` : ""}
+      ${(r.warnings || []).length ? `<ul class="mt-4">${r.warnings.map((warning) => `<li>${esc(warning)}</li>`).join("")}</ul>` : ""}
     </div>
   </div>`;
 }
 
 function setupWarnings() {
   const form = state.setup.form;
-  const provider = setupProvider();
-  const model = selectedSetupModel();
   const assistant = (state.setup.options?.assistant_harnesses || []).find((a) => a.id === form.assistantHarness);
   const warnings = [];
-  if (provider && provider.id !== "benchy-fake" && !provider.key_present && !model?.key_present && !form.apiKey && !(form.useEnvKey && form.apiKeyEnv)) {
-    warnings.push("No API key is configured for this provider. If the endpoint requires auth, add a key or an environment variable name.");
-  }
   if (assistant && (assistant.available === false || !(assistant.available ?? assistant.installed))) warnings.push(`${assistant.unavailable_reason || assistant.label + " is not installed on this host."} Onboarding will record the selection and use the deterministic scanner.`);
   setupSelectedVersions().forEach((version) => {
-    if (version.health && version.health !== "healthy") warnings.push(`${version.benchmark_name} @${version.version} is marked ${version.health}; the planner may exclude tasks with evidence.`);
+    if (version.health && version.health !== "healthy") warnings.push(`${version.benchmark_name} @${version.version} is marked ${version.health}; some of its tasks may be excluded, with evidence.`);
   });
-  if (form.modelMode === "custom" || (model && model.provider !== form.provider)) warnings.push("A custom model endpoint is created for this session. If its price is not registered, cost is reported as unknown — never $0.00.");
   return warnings;
 }
 
-function setupErrorNotice() {
+/* ---- validation -------------------------------------------------- */
+function setupRepoProblem(f) {
+  if (!f.repoUrl) return "Enter the repository address: an https URL, or a folder path on this computer.";
+  if (f.repoUrl.startsWith("http://")) return "Only https:// addresses work. Change http:// to https://.";
+  if (f.repoUrl.startsWith("git@")) return "SSH addresses are not supported. Use the https:// address, or a folder path.";
+  if (!/^(fixture:\/\/|https:\/\/|file:\/\/|\/|\.\/|\.\.\/|~\/)/.test(f.repoUrl)) return "That is not an address Benchy can open. Start it with https://, file://, /, ./, ../ or ~/.";
+  if (f.repoUrl.startsWith("fixture://") && !f.repoUrl.slice("fixture://".length).trim()) return "Name the sample, for example fixture://demo-harness.";
+  return "";
+}
+
+function setupProblems() {
+  const f = state.setup.form;
+  const provider = setupProvider();
+  const problems = {};
+  const add = (key, message) => { if (message && !problems[key]) problems[key] = message; };
+  add("repo", setupRepoProblem(f));
+  if ((f.subdir || "").startsWith("/") || (f.subdir || "").split("/").includes("..")) add("subdir", "Use a folder inside the repository, without a leading / or '..'.");
+  if (!f.benchmarkIds.length) add("benchmarks", "Choose at least one benchmark.");
+  else if (f.scope === "subset" && !f.taskIds.length) add("benchmarks", "Choose at least one task.");
+  if (!f.provider) add("model", "Choose a service.");
+  if (!f.modelRef) add("model", "Enter the model id, for example vendor/model.");
+  if (f.useEnvKey && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.apiKeyEnv || "")) add("apiKeyEnv", "Enter a variable name such as OPENROUTER_API_KEY.");
+  if (!selectedSetupModel()) {
+    if (!f.baseUrl && !provider?.base_url) add("baseUrl", "Enter the server address, for example https://api.example.com/v1.");
+    else if (f.baseUrl && !/^(https?:\/\/|fake:\/\/)/.test(f.baseUrl)) add("baseUrl", "The address must start with https:// or http://.");
+  }
+  const whole = (value, min, max) => Number.isInteger(Number(value)) && Number(value) >= min && Number(value) <= max;
+  if (!whole(f.trialsPerTask, 1, 50)) add("trials", "Enter a whole number from 1 to 50.");
+  if (!whole(f.verificationRepeats, 1, 10)) add("repeats", "Enter a whole number from 1 to 10.");
+  if (f.maxUsd !== null && !(Number(f.maxUsd) >= 0)) add("spend", "Enter an amount of 0 or more, or choose no dollar limit.");
+  else if (f.maxUsd === 0 && (setupPriceStatus() !== "KNOWN_FREE" || f.assistantHarness !== "builtin")) add("spend", "$0 only works with a known-free model and the built-in assistant. Raise the limit or choose no dollar limit.");
+  for (const [key, value] of [["maxPrompt", f.maxPromptTokens], ["maxCompletion", f.maxCompletionTokens]]) {
+    if (value !== null && (!Number.isSafeInteger(value) || value < 1)) add(key, "Enter a positive whole number, or leave it blank.");
+  }
+  if (f.maxWallClockS !== null && f.maxWallClockS !== undefined && !(Number(f.maxWallClockS) >= 1 && Number(f.maxWallClockS) <= 604800)) add("wallClock", "Enter 1 to 604800 seconds.");
+  if (f.concurrency !== null && f.concurrency !== undefined && !whole(f.concurrency, 1, 64)) add("concurrency", "Enter 1 to 64, or leave it blank to use the recommended number.");
+  return problems;
+}
+
+function applyServerFields(err, fields) {
   const s = state.setup;
-  const error = s.formError || s.startError;
-  if (!error) return "";
-  const fields = s.errorFields || {};
-  const rows = Object.entries(fields).map(([key, value]) => `<div class="flex between gap-8 mt-4"><span class="mono tiny">${esc(key)}</span><span class="small">${esc(String(value))}</span></div>`).join("");
-  return `<div class="notice danger mt-16" role="alert"><div><strong>${s.formError ? "Check the form" : "Could not start the evaluation"}</strong><div class="mt-4">${esc(error)}</div>${rows}</div></div>`;
+  s.problems = {};
+  for (const [name, value] of Object.entries(fields || {})) {
+    const key = SETUP_SERVER_FIELDS[name];
+    if (key) s.problems[key] = err ? `${err}` : String(value);
+  }
+  if (Object.keys(s.problems).some((key) => SETUP_ADVANCED_PROBLEMS.has(key))) s.open.advanced = true;
+}
+
+function setupProblem(key) {
+  const message = state.setup.problems[key];
+  return `<p class="problem" id="setup-problem-${key}" role="alert"${message ? "" : " hidden"}>${esc(message || "")}</p>`;
+}
+
+const setupInvalid = (key) => (state.setup.problems[key] ? `aria-invalid="true" aria-describedby="setup-problem-${key}"` : "");
+
+function focusSetupProblem() {
+  const key = Object.keys(SETUP_PROBLEM_TARGETS).find((name) => state.setup.problems[name]);
+  if (!key) return;
+  const target = $(SETUP_PROBLEM_TARGETS[key]) || $(`#setup-problem-${key}`);
+  target?.focus({ preventScroll: true });
+  target?.scrollIntoView({ block: "center" });
+}
+
+/* ---- the form ---------------------------------------------------- */
+function setupStateLine(tone, text) {
+  return `<span class="state-mark ${tone}" aria-hidden="true"></span><span>${esc(text)}</span>`;
+}
+
+function setupRepoState() {
+  const s = state.setup;
+  const check = s.repoCheck;
+  const url = s.form.repoUrl;
+  if (!url) return setupStateLine("idle", "Nothing entered yet.");
+  if (check.loading) return `<span class="spinner"></span><span>Checking the repository…</span>`;
+  if (check.error) return setupStateLine("bad", `Could not open it: ${check.error}`);
+  if (check.result) {
+    const r = check.result;
+    return setupStateLine("ok", `Reachable · commit ${short(r.commit || "", 12) || "HEAD"}${r.license ? ` · license ${r.license}` : ""}`);
+  }
+  if (setupRepoProblem(s.form)) return setupStateLine("idle", "Not checked.");
+  return setupStateLine("idle", "Not checked yet. Start checks it.");
+}
+
+function setupBenchmarkState() {
+  const est = setupEstimated();
+  if (!est.versions) return setupStateLine("warn", "No benchmark chosen.");
+  const names = setupSelectedVersions().map((v) => v.benchmark_name);
+  const from = names.length === 1 ? names[0] : `${names.length} benchmarks`;
+  if (!est.tasks) return setupStateLine("warn", "No tasks chosen.");
+  return setupStateLine("ok", `${fmtNum(est.tasks)} ${est.tasks === 1 ? "task" : "tasks"} chosen from ${from}${state.setup.form.scope === "subset" ? " (some left out)" : ""}.`);
+}
+
+function setupKeyPresent() {
+  return Boolean(setupProvider()?.key_present || selectedSetupModel()?.key_present);
+}
+
+function setupKeyState() {
+  const s = state.setup;
+  const f = s.form;
+  if (setupProvider()?.id === "benchy-fake") return setupStateLine("ok", "No key needed. The sample models run on this computer.");
+  if (f.useEnvKey) return setupStateLine(f.apiKeyEnv ? "ok" : "warn", f.apiKeyEnv ? `Read from the variable ${f.apiKeyEnv} on the Benchy server.` : "Name the environment variable under Advanced.");
+  if (f.apiKey) return setupStateLine("ok", "Key entered: provided (write-only). It is never shown again.");
+  if (s.credentialNote) return setupStateLine("warn", s.credentialNote);
+  if (setupKeyPresent()) return setupStateLine("ok", "A key is already saved. Leave this blank to use it.");
+  return setupStateLine("warn", "No key yet. Paste one if this service needs it.");
+}
+
+function setupModelState() {
+  const model = selectedSetupModel();
+  const status = setupPriceStatus();
+  if (!state.setup.form.modelRef) return setupStateLine("warn", "No model chosen.");
+  if (status === "UNKNOWN") return setupStateLine("warn", "Price unknown. Cost will show as Unknown, not $0, and token limits apply.");
+  if (status === "KNOWN_FREE") return setupStateLine("ok", "Known free: $0.00 is the real price.");
+  return setupStateLine("ok", `Price known: ${fmtMoney(model.input_per_1m)} input, ${fmtMoney(model.output_per_1m)} output per 1M tokens.`);
+}
+
+const setupTokens = (value, fallback) => {
+  const n = Number(value || fallback);
+  if (n >= 1e6) return `${+(n / 1e6).toFixed(2)}M`;
+  return n >= 1000 ? `${+(n / 1000).toFixed(1)}k` : String(n);
+};
+
+function setupTokenSummary() {
+  const f = state.setup.form;
+  return `${setupTokens(f.maxPromptTokens, 2000000)} input and ${setupTokens(f.maxCompletionTokens, 200000)} output tokens`;
+}
+
+function setupAdvancedSummary() {
+  const f = state.setup.form;
+  const concurrency = setupConcurrencyPreview();
+  const assistant = (state.setup.options?.assistant_harnesses || []).find((a) => a.id === f.assistantHarness);
+  return [
+    f.commit ? `commit ${short(f.commit, 12)}` : "latest commit",
+    f.subdir && f.subdir !== "." ? `folder ${f.subdir}` : "root folder",
+    `${Number(f.trialsPerTask || 1)} trial per task`,
+    `${fmtNum(concurrency.value)} at once`,
+    `${Math.round(Number(f.maxWallClockS || 3600) / 60)} min max`,
+    assistant?.builtin ? "built-in assistant" : (assistant?.label || f.assistantHarness),
+  ].join(" · ");
+}
+
+function setupCountView() {
+  const est = setupEstimated();
+  const per = Number(state.setup.form.trialsPerTask || 1);
+  return `<strong>${fmtNum(est.trials)}</strong> <span>${est.trials === 1 ? "trial" : "trials"}</span>
+    <small>${fmtNum(est.tasks)} ${est.tasks === 1 ? "task" : "tasks"} × 1 model × ${fmtNum(per)} ${per === 1 ? "run" : "runs"} each</small>`;
+}
+
+function setupSpendNote() {
+  const f = state.setup.form;
+  const unknown = setupPriceStatus() === "UNKNOWN";
+  if (unknown && f.maxUsd !== null) return `<p class="spend-note warn">This model's price is unknown, so a dollar limit cannot be enforced. Choose token limits.</p>`;
+  if (unknown) return `<p class="spend-note">Price unknown, so token limits stop the run: ${esc(setupTokenSummary())}.</p>`;
+  if (f.maxUsd === null) return `<p class="spend-note">The run stops at ${esc(setupTokenSummary())}.</p>`;
+  return `<p class="spend-note">Also capped at ${esc(setupTokenSummary())}.</p>`;
+}
+
+function setupSummaryView() {
+  const s = state.setup;
+  const f = s.form;
+  const editing = Boolean(s.editMode && s.sessionId);
+  const count = Object.keys(s.problems).length;
+  const warnings = setupWarnings();
+  return `<div class="start-count" id="setup-count">${setupCountView()}</div>
+    <fieldset class="spend">
+      <legend>Spend limit</legend>
+      <label class="check"><input type="radio" name="setup-spend" id="setup-spend-usd" value="usd" ${f.maxUsd !== null ? "checked" : ""} /><span class="name">Dollar limit</span></label>
+      <div class="money${f.maxUsd === null ? " off" : ""}"><span aria-hidden="true">$</span><input id="setup-max-usd" type="number" min="0" step="any" aria-label="Dollar limit in US dollars" value="${f.maxUsd ?? s.lastUsd}" ${f.maxUsd === null ? "disabled" : ""} ${setupInvalid("spend")} /></div>
+      <label class="check"><input type="radio" name="setup-spend" id="setup-spend-tokens" value="tokens" ${f.maxUsd === null ? "checked" : ""} /><span class="name">No dollar limit, token limits only</span></label>
+      <div id="setup-spend-note">${setupSpendNote()}</div>
+      ${setupProblem("spend")}
+    </fieldset>
+    ${warnings.length ? `<div class="notice warn"><div>${warnings.map(esc).join("<br/>")}</div></div>` : ""}
+    <div id="setup-alert">${s.startError && !count ? `<div class="notice danger" role="alert"><div><strong>Could not start.</strong> ${esc(s.startError)}</div></div>` : ""}
+    ${count ? `<div class="notice danger" role="alert"><div><strong>${count === 1 ? "One thing needs fixing." : `${count} things need fixing.`}</strong> <button type="button" class="link link-button" data-setup-jump>Show me</button></div></div>` : ""}</div>
+    <button type="button" class="btn btn-primary btn-wide btn-start" data-setup-start ${s.starting ? "disabled" : ""}>${editing ? "Save & start" : "Start evaluation"}</button>
+    ${editing ? `<button type="button" class="btn btn-wide" data-setup-save ${s.starting ? "disabled" : ""}>Save draft</button>` : ""}
+    <p class="start-note">Start returns immediately: the worker takes over, so you can close this page.</p>`;
+}
+
+function setupRepoSection() {
+  const f = state.setup.form;
+  return `<div class="ask-row">
+      <label class="sr-only" for="setup-repo">Repository address or folder</label>
+      <input id="setup-repo" type="text" autocomplete="off" spellcheck="false" placeholder="https://github.com/org/harness" value="${esc(f.repoUrl)}" ${setupInvalid("repo")} />
+      <button type="button" class="btn" data-setup-check ${state.setup.repoCheck.loading ? "disabled" : ""}>Check</button>
+    </div>
+    <p class="ask-state" id="setup-repo-state" role="status">${setupRepoState()}</p>
+    ${setupProblem("repo")}
+    <p class="hint">An https address or a folder on this computer; nothing is written to it. No repository handy? <button type="button" class="link link-button" data-setup-fixture>Use fixture://demo-harness</button>, no network needed.</p>`;
+}
+
+function setupBenchmarkSection() {
+  const s = state.setup;
+  const f = s.form;
+  const versions = s.options?.benchmark_versions || [];
+  const selected = new Set(f.benchmarkIds);
+  const chosen = setupSelectedVersions();
+  const picked = new Set(f.scope === "subset" ? f.taskIds : setupVersionTasks().map((task) => task.task_id));
+  if (!versions.length) return `<div class="workspace-empty">No benchmarks are registered yet. <a class="link" href="#/benchmarks">Add one</a>.</div>${setupProblem("benchmarks")}`;
+  return `<div class="pick-list" role="group" aria-label="Benchmarks">
+      ${versions.map((version) => `<label class="check pick${selected.has(version.benchmark_version_id) ? " on" : ""}">
+        <input type="checkbox" name="setup-version" value="${esc(version.benchmark_version_id)}" ${selected.has(version.benchmark_version_id) ? "checked" : ""} ${setupInvalid("benchmarks")} />
+        <span class="pick-name">${esc(version.benchmark_name)} <span class="muted">@${esc(version.version)}</span></span>
+        <span class="pick-meta">${fmtNum(version.task_count)} tasks${version.health && version.health !== "healthy" ? ` · ${esc(human(version.health))}` : ""}</span>
+      </label>`).join("")}
+    </div>
+    <p class="ask-state" id="setup-benchmark-state" role="status">${setupBenchmarkState()}</p>
+    ${setupProblem("benchmarks")}
+    ${chosen.length ? `<details class="quiet-details" data-setup-open="tasks" ${s.open.tasks ? "open" : ""}><summary>Choose individual tasks</summary>
+      <div class="flex gap-8 mt-8"><button type="button" class="btn btn-small" data-setup-tasks-all>Select all</button><button type="button" class="btn btn-small" data-setup-tasks-none>Clear</button></div>
+      <div class="task-scroll">${chosen.map((version) => `<div class="task-group-head"><span>${esc(version.benchmark_name)} @${esc(version.version)} · ${esc(version.verifier_mode)} verifier · ${esc(version.license || "license unknown")}</span></div>
+        ${(version.tasks || []).map((task) => `<label class="check"><input type="checkbox" name="setup-task" id="setup-task-${esc(version.benchmark_version_id)}-${esc(task.task_id)}" value="${esc(task.task_id)}" ${picked.has(task.task_id) ? "checked" : ""} /><span class="grow"><span class="name">${esc(task.task_id)}</span></span>${task.health && task.health !== "healthy" ? badge(task.health) : ""}</label>`).join("")}`).join("")}
+      </div></details>` : ""}`;
+}
+
+function setupKeySection() {
+  const s = state.setup;
+  const f = s.form;
+  const providers = s.options?.providers || [];
+  const provider = setupProvider();
+  const fake = provider?.id === "benchy-fake";
+  const needsAddress = provider && !provider.base_url;
+  return `<div class="ask-grid${fake ? " single" : ""}">
+      <div class="field"><label for="setup-provider">Service</label>
+        <select id="setup-provider">${providers.map((p) => `<option value="${esc(p.id)}" ${f.provider === p.id ? "selected" : ""}>${esc(p.label)}${p.key_present ? " · key saved" : ""}</option>`).join("")}</select></div>
+      ${needsAddress ? `<div class="field"><label for="setup-base-url">Server address</label><input id="setup-base-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1" value="${esc(f.baseUrl)}" ${setupInvalid("baseUrl")} />${setupProblem("baseUrl")}</div>` : ""}
+      ${fake || f.useEnvKey ? "" : `<div class="field"><label for="setup-api-key">API key</label><input id="setup-api-key" type="password" autocomplete="new-password" spellcheck="false" placeholder="${f.apiKey ? "entered, not displayed" : setupKeyPresent() ? "saved, not displayed" : "paste your key"}" value="" ${setupInvalid("key")} /></div>`}
+    </div>
+    <p class="ask-state" id="setup-key-state" role="status">${setupKeyState()}</p>
+    ${setupProblem("key")}
+    ${fake ? "" : `<p class="hint">Saved in a file only your account can read. Never shown, logged or included in a run.</p>`}`;
+}
+
+function setupModelSection() {
+  const s = state.setup;
+  const f = s.form;
+  const models = setupProvider()?.models || [];
+  const custom = f.modelMode === "custom" || !models.length;
+  const reason = setupTestDisabledReason();
+  return `<div class="ask-row">
+      ${models.length ? `<select id="setup-model-select" aria-label="Model" ${setupInvalid("model")}>${models.map((m) => `<option value="${esc(m.ref)}" ${!custom && f.modelRef === m.ref ? "selected" : ""}>${esc(m.model_label || m.model_id)}</option>`).join("")}<option value="${SETUP_OTHER_MODEL}" ${custom ? "selected" : ""}>Another model…</option></select>` : ""}
+      ${custom ? `<input id="setup-model-input" type="text" aria-label="Model id" autocomplete="off" spellcheck="false" placeholder="vendor/model" value="${esc(f.modelRef)}" ${setupInvalid("model")} />` : ""}
+      <button type="button" class="btn" data-setup-test ${s.test.loading || reason ? "disabled" : ""}>${s.test.loading ? "Testing…" : "Test connection"}</button>
+    </div>
+    <p class="ask-state" id="setup-model-state" role="status">${setupModelState()}</p>
+    ${setupProblem("model")}
+    <p class="hint" id="setup-test-reason"${reason ? "" : " hidden"}>${esc(reason)}</p>
+    ${setupTestNotice()}`;
+}
+
+function setupNumberField(id, key, label, value, attrs, hint = "") {
+  return `<div class="field"><label for="${id}">${label}</label><input id="${id}" type="number" ${attrs} value="${esc(value ?? "")}" ${setupInvalid(key)} />${hint ? `<div class="hint">${hint}</div>` : ""}${setupProblem(key)}</div>`;
+}
+
+function setupAdvancedSection() {
+  const s = state.setup;
+  const f = s.form;
+  const provider = setupProvider();
+  const model = selectedSetupModel();
+  const concurrency = setupConcurrencyPreview();
+  const capacity = s.options?.capacity;
+  const assistants = s.options?.assistant_harnesses || [];
+  const selected = assistants.find((a) => a.id === f.assistantHarness);
+  const selectedAvailable = selected ? (selected.available ?? selected.installed) : false;
+  const selectedReason = selected?.unavailable_reason || selected?.selection_hint || "Not installed on the API host.";
+  return `<summary><span class="advanced-title">Advanced</span><span class="advanced-summary" id="setup-advanced-summary">${esc(setupAdvancedSummary())}</span></summary>
+    <div class="advanced-body">
+      <h3>Source</h3>
+      <div class="form-row-3">
+        <div class="field"><label for="setup-commit">Commit or branch</label><input id="setup-commit" type="text" autocomplete="off" spellcheck="false" placeholder="latest" value="${esc(f.commit)}" ${setupInvalid("commit")} />${setupProblem("commit")}</div>
+        <div class="field"><label for="setup-subdir">Subdirectory</label><input id="setup-subdir" type="text" autocomplete="off" spellcheck="false" value="${esc(f.subdir || ".")}" ${setupInvalid("subdir")} />${setupProblem("subdir")}</div>
+        <div class="field"><label for="setup-family">Benchmark family hint</label><select id="setup-family">${SETUP_FAMILIES.map(([value, label]) => `<option value="${value}" ${f.benchmarkFamily === value ? "selected" : ""}>${label}</option>`).join("")}</select></div>
+      </div>
+      <h3>Run</h3>
+      <div class="form-row-3">
+        ${setupNumberField("setup-trials", "trials", "Trials per task", f.trialsPerTask, 'min="1" max="50"')}
+        ${setupNumberField("setup-repeats", "repeats", "Verifier repeats", f.verificationRepeats, 'min="1" max="10"')}
+        ${setupNumberField("setup-concurrency", "concurrency", "Trials at once", f.concurrency, `min="1" max="64" placeholder="${fmtNum(concurrency.recommended || concurrency.value)} recommended"`)}
+      </div>
+      <details class="quiet-details"><summary>How trials at once is chosen</summary><p class="hint">${esc(concurrency.reason)}</p></details>
+      ${capacity ? `<p class="hint">This machine: ${esc(capacity.runtime)}${capacity.isolated ? ", isolated" : ", local process (not a security boundary)"} · ${capacity.docker_reachable ? "Docker reachable" : "Docker unavailable"}. No fake data: these values come from the API.</p>` : ""}
+      <h3>Limits</h3>
+      <div class="form-row-3">
+        ${setupNumberField("setup-max-prompt", "maxPrompt", "Input token limit", f.maxPromptTokens, 'min="1" placeholder="2,000,000"')}
+        ${setupNumberField("setup-max-completion", "maxCompletion", "Output token limit", f.maxCompletionTokens, 'min="1" placeholder="200,000"')}
+        ${setupNumberField("setup-wall-clock", "wallClock", "Time limit (seconds)", f.maxWallClockS || 3600, 'min="1" max="604800"')}
+      </div>
+      <h3>Connection</h3>
+      ${provider && provider.base_url && !model ? `<div class="field"><label for="setup-base-url">Server address</label><input id="setup-base-url" type="url" autocomplete="off" spellcheck="false" value="${esc(f.baseUrl || provider.base_url)}" ${setupInvalid("baseUrl")} />${setupProblem("baseUrl")}</div>` : ""}
+      <label class="check"><input type="checkbox" id="setup-use-env" ${f.useEnvKey ? "checked" : ""} /><span><span class="name">Read the key from an environment variable</span><span class="meta">The Benchy server reads it when needed; nothing is written to disk.</span></span></label>
+      ${f.useEnvKey ? `<div class="field mt-12"><label for="setup-api-key-env">Environment variable name</label><input id="setup-api-key-env" type="text" autocomplete="off" spellcheck="false" placeholder="OPENROUTER_API_KEY" value="${esc(f.apiKeyEnv)}" ${setupInvalid("apiKeyEnv")} /><div class="hint">The name only, never the secret value.</div>${setupProblem("apiKeyEnv")}</div>` : ""}
+      ${model?.endpoint_id && provider?.id !== "benchy-fake" ? `<div class="flex between center wrap gap-8 mt-12"><div><div class="kicker">Saved key</div><div class="hint">Replace uses the key entered above. Delete removes the saved reference and its file.</div></div><div class="flex gap-6 wrap"><button type="button" class="btn btn-small" data-setup-rotate-key ${f.useEnvKey && !f.apiKeyEnv && !f.apiKey ? "disabled" : ""}>Replace saved key</button><button type="button" class="btn btn-small btn-ghost" data-setup-delete-key ${setupKeyPresent() ? "" : "disabled"}>Delete saved key</button></div></div>` : ""}
+      <h3 id="setup-assistant-title">Setup assistant</h3>
+      <p class="hint">It reads the repository and proposes how to install and run it. It cannot edit tests, the verifier or expected outputs; nine fixed checks decide.</p>
+      <div class="choice-list" role="radiogroup" aria-labelledby="setup-assistant-title">${assistants.map((a) => {
+        const available = a.available ?? a.installed;
+        return `<label class="check"><input type="radio" name="setup-assistant" id="setup-assistant-${esc(a.id)}" value="${esc(a.id)}" ${f.assistantHarness === a.id ? "checked" : ""} /><span class="grow"><span class="name">${esc(a.label)}</span><span class="meta">${available ? (a.builtin ? "Built in" : "Installed on the Benchy server") : esc(a.unavailable_reason || a.selection_hint || "Not installed on the API host.")}</span></span></label>`;
+      }).join("")}</div>
+      ${setupProblem("assistant")}
+      ${selected && !selectedAvailable ? `<div class="notice warn mt-12" role="status"><div><strong>Assistant unavailable — deterministic fallback.</strong> ${esc(selectedReason)} Benchy records the selection and uses the deterministic scanner, then runs the same nine gates. No assistant command runs and no model capability is claimed.${selected.fallback ? ` <span class="mono small">fallback: ${esc(selected.fallback)}</span>` : ""}</div></div>` : ""}
+      <h3>Other ways in</h3>
+      <p class="hint"><a class="link" href="#/onboard">Check a harness by hand</a> to edit its manifest, or <a class="link" href="#/handoff">use the API handoff</a> to compare several models in one run.</p>
+    </div>`;
+}
+
+function setupAsk(number, id, title, body) {
+  return `<section class="ask" aria-labelledby="${id}">
+    <h2 id="${id}"><span class="ask-n" aria-hidden="true">${number}</span>${title}</h2>
+    <div class="ask-body">${body}</div>
+  </section>`;
+}
+
+/* Rebuilding the form keeps keyboard focus (and the caret) where it was. */
+function keepFocus(render) {
+  const active = document.activeElement;
+  const app = $("#app");
+  let selector = "";
+  if (active && app?.contains(active)) {
+    if (active.id) selector = `#${CSS.escape(active.id)}`;
+    else if (active.name) selector = `[name="${CSS.escape(active.name)}"][value="${CSS.escape(active.value)}"]`;
+    else {
+      const data = Array.from(active.attributes).find((a) => a.name.startsWith("data-"));
+      if (data) selector = `[${data.name}="${CSS.escape(data.value)}"]`;
+      else if (active.tagName === "SUMMARY") selector = `[data-setup-open="${CSS.escape(active.parentElement.dataset.setupOpen || "")}"] > summary`;
+    }
+  }
+  const caret = selector && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : null;
+  const y = window.scrollY;
+  render();
+  if (!selector) return;
+  const next = $(selector);
+  if (!next) return;
+  next.focus({ preventScroll: true });
+  if (caret) { try { next.setSelectionRange(...caret); } catch { /* not a text control */ } }
+  window.scrollTo({ top: y, behavior: "instant" });
+}
+
+function renderSetupForm(gen) {
+  const s = state.setup;
+  const app = pageHost(gen);
+  if (!app) return;
+  const editing = Boolean(s.editMode && s.sessionId);
+  keepFocus(() => {
+    app.innerHTML = `
+      <div class="page-head">
+        <div><h1 id="setup-panel-title" tabindex="-1">${editing ? "Edit saved setup" : "New evaluation"}</h1>
+        <p class="sub">${editing ? "The same saved session is updated in place, revalidated and audited." : "Four answers. Everything else has a working default."}</p></div>
+        <div class="flex gap-8 wrap">${editing ? '<button type="button" class="btn" data-setup-cancel-edit>Stop editing</button>' : ""}</div>
+      </div>
+      <div class="setup-layout">
+        <div class="setup-main">
+          ${setupAsk(1, "ask-repo", "Harness repository", setupRepoSection())}
+          ${setupAsk(2, "ask-benchmarks", "Benchmarks", setupBenchmarkSection())}
+          ${setupAsk(3, "ask-key", "API key", setupKeySection())}
+          ${setupAsk(4, "ask-model", "Model", setupModelSection())}
+          <details class="advanced" data-setup-open="advanced" ${s.open.advanced ? "open" : ""}>${setupAdvancedSection()}</details>
+        </div>
+        <aside class="setup-aside" aria-label="Summary and start"><div class="start-card" id="setup-summary">${setupSummaryView()}</div></aside>
+      </div>`;
+    bindSetupForm(gen);
+  });
+  if (s.focusTitle) {
+    s.focusTitle = false;
+    requestAnimationFrame(() => $("#setup-panel-title")?.focus());
+  }
+}
+
+/* Typing updates only the words around the fields, never the field itself. */
+function refreshSetupDerived() {
+  const set = (selector, html) => { const node = $(selector); if (node) node.innerHTML = html; };
+  set("#setup-repo-state", setupRepoState());
+  set("#setup-benchmark-state", setupBenchmarkState());
+  set("#setup-key-state", setupKeyState());
+  set("#setup-model-state", setupModelState());
+  set("#setup-count", setupCountView());
+  set("#setup-spend-note", setupSpendNote());
+  const summary = $("#setup-advanced-summary");
+  if (summary) summary.textContent = setupAdvancedSummary();
+  const reason = setupTestDisabledReason();
+  const button = $("[data-setup-test]");
+  if (button) button.disabled = Boolean(reason);
+  const note = $("#setup-test-reason");
+  if (note) { note.textContent = reason; note.hidden = !reason; }
+  $$(".problem").forEach((node) => {
+    const key = node.id.replace("setup-problem-", "");
+    if (state.setup.problems[key]) return;
+    node.hidden = true;
+    const target = SETUP_PROBLEM_TARGETS[key] && $(SETUP_PROBLEM_TARGETS[key]);
+    target?.removeAttribute("aria-invalid");
+  });
+  if (!Object.keys(state.setup.problems).length && !state.setup.startError) set("#setup-alert", "");
+}
+
+function captureSetupForm() {
+  const s = state.setup;
+  const f = s.form;
+  const value = (id) => $(id)?.value.trim();
+  const number = (id, current) => ($(id) ? ($(id).value === "" ? null : Number($(id).value)) : current);
+  if ($("#setup-repo")) f.repoUrl = value("#setup-repo");
+  if ($("#setup-commit")) f.commit = value("#setup-commit");
+  if ($("#setup-subdir")) f.subdir = value("#setup-subdir") || ".";
+  if ($("#setup-family")) f.benchmarkFamily = $("#setup-family").value;
+  if ($("#setup-provider")) f.provider = $("#setup-provider").value;
+  if ($("#setup-model-input")) f.modelRef = value("#setup-model-input");
+  else if ($("#setup-model-select")) f.modelRef = $("#setup-model-select").value;
+  if ($("#setup-base-url")) {
+    const next = value("#setup-base-url");
+    if (setupUrlIdentity(next) !== setupUrlIdentity(f.baseUrl)) clearSetupCredentials();
+    f.baseUrl = next;
+  }
+  if ($("#setup-api-key")) {
+    const typed = $("#setup-api-key").value;
+    if (typed) { f.apiKey = typed; s.credentialNote = ""; }
+  }
+  if ($("#setup-api-key-env")) f.apiKeyEnv = value("#setup-api-key-env");
+  if ($("#setup-use-env")) f.useEnvKey = $("#setup-use-env").checked;
+  if ($("#setup-trials")) f.trialsPerTask = Number($("#setup-trials").value || 1);
+  if ($("#setup-repeats")) f.verificationRepeats = Number($("#setup-repeats").value || 2);
+  if ($("#setup-spend-tokens")) {
+    if ($("#setup-spend-tokens").checked) f.maxUsd = null;
+    else if ($("#setup-max-usd") && !$("#setup-max-usd").disabled) {
+      const typed = $("#setup-max-usd").value;
+      f.maxUsd = typed === "" ? NaN : Number(typed);
+      if (typed !== "") s.lastUsd = f.maxUsd;
+    }
+  }
+  f.maxPromptTokens = number("#setup-max-prompt", f.maxPromptTokens);
+  f.maxCompletionTokens = number("#setup-max-completion", f.maxCompletionTokens);
+  f.maxWallClockS = number("#setup-wall-clock", f.maxWallClockS);
+  f.concurrency = number("#setup-concurrency", f.concurrency);
+}
+
+function resetSetupTest() {
+  state.setup.test = { loading: false, result: null, error: "" };
+}
+
+function resetRepoCheck() {
+  state.setup.repoCheck = { loading: false, result: null, error: "" };
+}
+
+async function checkSetupRepo() {
+  const s = state.setup;
+  const gen = state.generation;
+  captureSetupForm();
+  const problem = setupRepoProblem(s.form);
+  delete s.problems.repo;
+  if (problem) {
+    s.problems.repo = problem;
+    renderSetupForm(gen);
+    $("#setup-repo")?.focus();
+    return;
+  }
+  const url = s.form.repoUrl;
+  s.repoCheck = { loading: true, result: null, error: "" };
+  renderSetupForm(gen);
+  let next;
+  try {
+    const source = await api("/sources", { method: "POST", body: { repo_url: url, commit: s.form.commit, subdir: s.form.subdir }, idempotencyKey: uid() });
+    next = { loading: false, result: source, error: "" };
+  } catch (err) {
+    next = { loading: false, result: null, error: err.message || String(err) };
+  }
+  if (!isCurrent(gen) || s !== state.setup || s.form.repoUrl !== url) return;
+  s.repoCheck = next;
+  renderSetupForm(gen);
+}
+
+async function testSetupConnection() {
+  const s = state.setup;
+  if (s.test?.loading) return;
+  captureSetupForm();
+  const reason = setupTestDisabledReason();
+  if (reason) {
+    s.test = { loading: false, result: null, error: reason };
+    renderSetupForm(state.generation);
+    return;
+  }
+  s.test = { loading: true, result: null, error: "" };
+  renderSetupForm(state.generation);
+  try {
+    const result = await api("/setup/provider:test-connection", {
+      method: "POST",
+      body: setupConnectionPayload(),
+    });
+    s.test = { loading: false, result, error: "" };
+  } catch (err) {
+    s.test = { loading: false, result: null, error: err.message || "Connection test failed." };
+  }
+  if (state.route === "setup") renderSetupForm(state.generation);
+}
+
+async function rotateSetupKey() {
+  const s = state.setup;
+  captureSetupForm();
+  const endpointId = selectedSetupModel()?.endpoint_id;
+  if (!endpointId) return;
+  const body = { reason: "guided setup key rotation" };
+  if (s.form.useEnvKey && s.form.apiKeyEnv) body.api_key_env = s.form.apiKeyEnv;
+  else if (s.form.apiKey) body.api_key = s.form.apiKey;
+  else {
+    s.test = { loading: false, result: null, error: "Enter a new key or environment variable name first." };
+    renderSetupForm(state.generation);
+    return;
+  }
+  try {
+    const result = await api(`/endpoints/${encodeURIComponent(endpointId)}:rotate-key`, {
+      method: "POST",
+      body,
+      idempotencyKey: uid(),
+    });
+    s.form.apiKey = "";
+    s.form.useEnvKey = false;
+    await loadSetupOptions(true);
+    s.test = {
+      loading: false,
+      error: "",
+      result: {
+        ok: true,
+        verdict: result.key_present ? "pass" : "warn",
+        title: "Saved key replaced",
+        detail: result.key_present ? "The new key resolves in this Benchy server." : "The reference was saved but does not resolve yet.",
+        action: "Test the connection, then start.",
+        provider: setupProvider()?.id || s.form.provider,
+        model_id: selectedSetupModel()?.model_id || s.form.modelRef,
+        base_url: selectedSetupModel()?.base_url || s.form.baseUrl,
+        key: { source: result.key_source, present: Boolean(result.key_present), managed: Boolean(result.managed) },
+        warnings: result.warnings || [],
+      },
+    };
+  } catch (err) {
+    s.test = { loading: false, result: null, error: err.message || "Key rotation failed." };
+  }
+  if (state.route === "setup") renderSetupForm(state.generation);
+}
+
+async function deleteSetupKey() {
+  const s = state.setup;
+  const endpointId = selectedSetupModel()?.endpoint_id;
+  if (!endpointId) return;
+  const confirmed = await modal({
+    title: "Delete saved key",
+    body: "Delete this endpoint's key reference? The managed 0600 file is removed; an external environment variable or secret source is left in place.",
+    confirm: "Delete key",
+    danger: true,
+  });
+  if (!confirmed) return;
+  try {
+    const result = await api(`/endpoints/${encodeURIComponent(endpointId)}/key?reason=${encodeURIComponent("guided setup key delete")}`, {
+      method: "DELETE",
+      idempotencyKey: uid(),
+    });
+    await loadSetupOptions(true);
+    s.test = {
+      loading: false,
+      error: "",
+      result: {
+        ok: true,
+        verdict: "warn",
+        title: result.already_absent ? "No saved key to delete" : "Saved key deleted",
+        detail: result.already_absent ? "The endpoint already had no key." : "The endpoint no longer carries a key.",
+        action: "Paste a new key before starting a run that needs one.",
+        provider: setupProvider()?.id || s.form.provider,
+        model_id: selectedSetupModel()?.model_id || s.form.modelRef,
+        base_url: selectedSetupModel()?.base_url || s.form.baseUrl,
+        key: { source: "none", present: false, managed: false },
+        warnings: result.warnings || [],
+      },
+    };
+  } catch (err) {
+    s.test = { loading: false, result: null, error: err.message || "Key delete failed." };
+  }
+  if (state.route === "setup") renderSetupForm(state.generation);
+}
+
+function bindSetupForm(gen) {
+  const s = state.setup;
+  const rerender = () => renderSetupForm(gen);
+  const changed = (key) => { delete s.problems[key]; s.startError = ""; };
+  $$("[data-setup-open]").forEach((node) => node.addEventListener("toggle", () => { s.open[node.dataset.setupOpen] = node.open; }));
+  $("[data-setup-fixture]")?.addEventListener("click", () => {
+    const el = $("#setup-repo");
+    el.value = "fixture://demo-harness";
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.focus();
+  });
+  $("[data-setup-check]")?.addEventListener("click", checkSetupRepo);
+  const text = {
+    "#setup-repo": "repo", "#setup-commit": "commit", "#setup-subdir": "subdir", "#setup-model-input": "model",
+    "#setup-base-url": "baseUrl", "#setup-api-key": "key", "#setup-api-key-env": "apiKeyEnv",
+    "#setup-trials": "trials", "#setup-repeats": "repeats", "#setup-concurrency": "concurrency",
+    "#setup-max-prompt": "maxPrompt", "#setup-max-completion": "maxCompletion", "#setup-wall-clock": "wallClock",
+    "#setup-max-usd": "spend",
+  };
+  Object.entries(text).forEach(([selector, key]) => {
+    $(selector)?.addEventListener("input", () => {
+      captureSetupForm();
+      changed(key);
+      if (key === "repo" || key === "commit" || key === "subdir") resetRepoCheck();
+      if (key === "spend") s.spendTouched = true;
+      if (["model", "baseUrl", "key", "apiKeyEnv"].includes(key)) {
+        resetSetupTest();
+        $("#setup-test-status")?.remove();
+        applySpendDefault();
+      }
+      refreshSetupDerived();
+    });
+  });
+  $("#setup-repo")?.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); checkSetupRepo(); } });
+  // A finished field is judged at once, next to itself.
+  $("#setup-repo")?.addEventListener("change", () => {
+    const problem = s.form.repoUrl ? setupRepoProblem(s.form) : "";
+    if (!problem) return;
+    s.problems.repo = problem;
+    const node = $("#setup-problem-repo");
+    node.textContent = problem;
+    node.hidden = false;
+    $("#setup-repo").setAttribute("aria-invalid", "true");
+    $("#setup-repo").setAttribute("aria-describedby", node.id);
+  });
+  $("#setup-family")?.addEventListener("change", captureSetupForm);
+  $("#setup-provider")?.addEventListener("change", (event) => {
+    const previous = s.form.provider;
+    captureSetupForm();
+    s.form.provider = event.target.value;
+    if (previous !== s.form.provider) clearSetupCredentials();
+    const provider = setupProvider();
+    const models = provider?.models || [];
+    s.form.modelRef = models[0]?.ref || "";
+    s.form.modelMode = models.length ? "configured" : "custom";
+    s.form.baseUrl = models[0]?.base_url || provider?.base_url || "";
+    changed("model"); changed("baseUrl"); changed("key");
+    resetSetupTest();
+    applySpendDefault();
+    rerender();
+  });
+  $("#setup-model-select")?.addEventListener("change", (event) => {
+    const previous = selectedSetupModel()?.endpoint_id;
+    if (event.target.value === SETUP_OTHER_MODEL) {
+      s.form.modelMode = "custom";
+      s.form.modelRef = "";
+      s.form.baseUrl = s.form.baseUrl || setupProvider()?.base_url || "";
+    } else {
+      s.form.modelMode = "configured";
+      s.form.modelRef = event.target.value;
+      const next = selectedSetupModel();
+      if (previous && previous !== next?.endpoint_id) clearSetupCredentials();
+      s.form.baseUrl = next?.base_url || "";
+    }
+    changed("model"); changed("baseUrl");
+    resetSetupTest();
+    applySpendDefault();
+    rerender();
+    if (s.form.modelMode === "custom") $("#setup-model-input")?.focus();
+  });
+  $("#setup-use-env")?.addEventListener("change", (event) => {
+    captureSetupForm();
+    s.form.useEnvKey = event.target.checked;
+    if (s.form.useEnvKey && !s.form.apiKeyEnv) s.form.apiKeyEnv = setupProvider()?.api_key_env || "";
+    changed("apiKeyEnv");
+    resetSetupTest();
+    rerender();
+  });
+  $$("input[name=setup-version]").forEach((input) => input.addEventListener("change", () => {
+    const previous = [...s.form.benchmarkIds];
+    const next = $$("input[name=setup-version]:checked").map((box) => box.value);
+    const added = next.filter((id) => !previous.includes(id));
+    s.form.benchmarkIds = next;
+    s.benchmarksTouched = true;
+    if (s.form.scope === "subset") {
+      const available = new Set(setupVersionTasks().map((task) => task.task_id));
+      const additions = setupVersionTasks().filter((row) => added.includes(row.benchmark_version_id)).map((row) => row.task_id);
+      s.form.taskIds = Array.from(new Set([...s.form.taskIds.filter((id) => available.has(id)), ...additions]));
+    }
+    changed("benchmarks");
+    rerender();
+  }));
+  const setTasks = (ids) => {
+    const all = setupVersionTasks().map((task) => task.task_id);
+    const picked = Array.from(new Set(ids));
+    const full = all.length > 0 && all.every((id) => picked.includes(id));
+    s.form.scope = full ? "full" : "subset";
+    s.form.taskIds = full ? [] : picked;
+    changed("benchmarks");
+    rerender();
+  };
+  $$("input[name=setup-task]").forEach((input) => input.addEventListener("change", () => setTasks($$("input[name=setup-task]:checked").map((box) => box.value))));
+  $("[data-setup-tasks-all]")?.addEventListener("click", () => setTasks(setupVersionTasks().map((task) => task.task_id)));
+  $("[data-setup-tasks-none]")?.addEventListener("click", () => setTasks([]));
+  $$("input[name=setup-assistant]").forEach((input) => input.addEventListener("change", () => {
+    s.form.assistantHarness = input.value;
+    changed("assistant"); changed("spend");
+    rerender();
+  }));
+  $$("input[name=setup-spend]").forEach((input) => input.addEventListener("change", () => {
+    s.spendTouched = true;
+    s.form.maxUsd = input.value === "tokens" ? null : s.lastUsd;
+    changed("spend");
+    rerender();
+  }));
+  $("[data-setup-test]")?.addEventListener("click", testSetupConnection);
+  $("[data-setup-rotate-key]")?.addEventListener("click", rotateSetupKey);
+  $("[data-setup-delete-key]")?.addEventListener("click", deleteSetupKey);
+  $("[data-setup-jump]")?.addEventListener("click", focusSetupProblem);
+  $("[data-setup-start]")?.addEventListener("click", () => startSetup(state.generation));
+  $("[data-setup-save]")?.addEventListener("click", () => saveSetupEdit(state.generation, { startAfter: false }));
+  $("[data-setup-cancel-edit]")?.addEventListener("click", () => {
+    s.editMode = false;
+    s.problems = {};
+    s.startError = "";
+    renderSetup(s.sessionId);
+  });
+}
+
+/* Capture, validate, and show every problem beside its field. */
+function setupFormIsValid(gen) {
+  const s = state.setup;
+  captureSetupForm();
+  s.startError = "";
+  s.errorFields = {};
+  s.problems = setupProblems();
+  if (!Object.keys(s.problems).length) return true;
+  if (Object.keys(s.problems).some((key) => SETUP_ADVANCED_PROBLEMS.has(key))) s.open.advanced = true;
+  renderSetupForm(gen);
+  focusSetupProblem();
+  return false;
 }
 
 async function renderSetup(sessionId = "") {
   const gen = state.generation;
-  const s = state.setup;
-  if (sessionId && s.sessionId && s.sessionId !== sessionId) {
-    s.session = null;
-  }
-  if (sessionId && !s.session) {
-    await renderSetupSession(sessionId, gen);
-    return;
+  let s = state.setup;
+  if (sessionId && s.sessionId !== sessionId) {
+    resetSetupState();
+    s = state.setup;
   }
   if (!sessionId) {
-    if (s.sessionId || s.session) resetSetupState();
-    if (!s.options) {
-      const app = pageHost(gen);
-      if (app) app.innerHTML = `<div class="loading-line"><span class="spinner"></span> loading setup options</div>`;
-      try { await loadSetupOptions(); } catch { /* rendered below */ }
-      if (!isCurrent(gen) || state.route !== "setup") return;
-    }
-    ensureSetupDefaults();
+    if (s.sessionId || s.session) { resetSetupState(); s = state.setup; }
+    if (!s.open) { resetSetupState(); s = state.setup; }
+  }
+  if (!s.options) {
+    const app = pageHost(gen);
+    if (app) app.innerHTML = `<div class="loading-line"><span class="spinner"></span> loading setup options</div>`;
+    try { await loadSetupOptions(); } catch { /* rendered below */ }
+    if (!isCurrent(gen) || state.route !== "setup") return;
   }
   const app = pageHost(gen);
   if (!app) return;
   if (s.optionsError && !s.options) {
-    app.innerHTML = `<div class="empty"><div class="icon">!</div><h3>Setup options unavailable</h3><p>${esc(s.optionsError)}</p><button class="btn" id="setup-retry-options">Retry</button><a class="btn" href="#/">Overview</a></div>`;
+    app.innerHTML = `<div class="empty"><h3>Setup options unavailable</h3><p>${esc(s.optionsError)}</p><button class="btn" id="setup-retry-options">Retry</button><a class="btn" href="#/">Overview</a></div>`;
     $("#setup-retry-options")?.addEventListener("click", async () => {
       try { await loadSetupOptions(true); if (isCurrent(gen)) renderSetup(s.sessionId); }
       catch (err) { toast(err.message, "error"); }
     });
     return;
   }
-  if (s.sessionId && ["failed", "cancelled"].includes(s.session?.status) && !s.starting && !s.editMode) {
-    await renderSetupSession(s.sessionId, gen);
+  ensureSetupDefaults();
+  if (s.starting || s.creating || s.watchRunId || s.session?.status === "starting") {
+    renderSetupProgress(gen);
+    if (s.sessionId) beginSetupPolling(s.sessionId, gen);
     return;
   }
-  const starting = s.starting || s.creating || s.session?.status === "starting";
-  const editing = Boolean(s.editMode && s.sessionId);
-  const step = s.step;
-  app.innerHTML = `
-    <div class="page-head setup-page-head">
-      <div><h1>${editing ? "Edit saved setup" : "New evaluation"}</h1>${editing ? '<p class="sub">The same saved session is updated in place, revalidated and audited.</p>' : ""}</div>
-      <div class="flex gap-8 wrap"><a class="btn" href="#/runs">Runs</a><a class="btn btn-ghost" href="#/onboard">Manual onboarding</a></div>
-    </div>
-    <div class="stepper setup-stepper" aria-label="Setup steps">
-      ${SETUP_STEP_LABELS.map((label, index) => {
-        const number = index + 1;
-        const stateClass = starting || number < step ? "done" : number === step ? "active" : "";
-        return `<button type="button" class="step ${stateClass}" ${number < step && !starting ? `data-setup-goto="${number}"` : "disabled"} ${number === step ? 'aria-current="step"' : ""}><span class="n">${number < step || starting ? "✓" : number}</span><span>${label}</span></button>`;
-      }).join("")}
-    </div>
-    <div class="setup-layout">
-      <div class="setup-main">
-        ${starting ? setupStartingView() : setupStepView(step)}
-        ${starting ? "" : setupErrorNotice()}
-      </div>
-      <aside class="setup-aside">
-        ${setupAside()}
-      </aside>
-    </div>
-  `;
-  if (starting) {
-    beginSetupPolling(s.sessionId, gen);
-    bindSetupCancel(s.sessionId);
+  if (sessionId && !s.editMode) {
+    await renderSetupSession(sessionId, gen);
     return;
   }
-  bindSetupStep(step);
-  if (s.focusStep) {
-    s.focusStep = false;
-    requestAnimationFrame(() => $("#setup-panel-title")?.focus());
+  renderSetupForm(gen);
+}
+
+function setupPayload() {
+  const f = state.setup.form;
+  const provider = setupProvider();
+  const needsOverrides = setupNeedsOverrides();
+  const baseUrl = f.baseUrl || provider?.base_url || "";
+  const body = {
+    repo_url: f.repoUrl,
+    commit: f.commit || "",
+    subdir: f.subdir || ".",
+    benchmark_version_ids: f.benchmarkIds,
+    scope: f.scope,
+    task_ids: f.scope === "subset" ? f.taskIds : [],
+    model_ref: f.modelRef,
+    assistant_harness: f.assistantHarness,
+    benchmark_family: f.benchmarkFamily || "terminal-bench",
+    trials_per_task: Number(f.trialsPerTask || 1),
+    verification_repeats: Number(f.verificationRepeats || 2),
+    // Always present: an explicit null means "no dollar limit".
+    max_usd: f.maxUsd === null || f.maxUsd === undefined || f.maxUsd === "" ? null : Number(f.maxUsd),
+    max_prompt_tokens: f.maxPromptTokens,
+    max_completion_tokens: f.maxCompletionTokens,
+    max_wall_clock_s: f.maxWallClockS === null || f.maxWallClockS === undefined || f.maxWallClockS === "" ? null : Number(f.maxWallClockS),
+    concurrency: f.concurrency === null || f.concurrency === undefined || f.concurrency === "" ? null : Number(f.concurrency),
+  };
+  // Editing: a blank "trials at once" means the recommendation, which the
+  // edit endpoint wants said outright rather than as a null.
+  if (state.setup.editMode && body.concurrency === null) {
+    delete body.concurrency;
+    body.use_recommendation = true;
+  }
+  if (needsOverrides) {
+    body.provider = f.provider;
+    if (baseUrl) body.base_url = baseUrl;
+    if (f.useEnvKey) {
+      body.api_key_env = f.apiKeyEnv;
+    } else if (f.apiKey) {
+      body.api_key = f.apiKey;
+    }
+  }
+  return body;
+}
+
+function showSetupRejection(err, gen) {
+  const s = state.setup;
+  s.starting = false;
+  s.creating = false;
+  s.errorFields = err.payload?.fields || {};
+  s.startError = err.message || String(err);
+  applyServerFields(s.startError, s.errorFields);
+  renderSetupForm(gen);
+  focusSetupProblem();
+}
+
+async function saveSetupEdit(gen, { startAfter = false } = {}) {
+  const s = state.setup;
+  if (!s.sessionId || s.starting || s.creating) return false;
+  if (!setupFormIsValid(gen)) return false;
+  let saved;
+  try {
+    saved = await api(`/setup/sessions/${encodeURIComponent(s.sessionId)}`, {
+      method: "PATCH",
+      body: { ...setupPayload(), actor: currentActor() },
+      idempotencyKey: uid(),
+    });
+  } catch (err) {
+    if (!isCurrent(gen)) return false;
+    showSetupRejection(err, gen);
+    return false;
+  }
+  if (!isCurrent(gen)) return false;
+  s.session = saved;
+  s.sessionId = saved.session_id || s.sessionId;
+  s.editMode = false;
+  s.form.apiKey = "";
+  s.startError = saved.error?.detail || "";
+  s.errorFields = saved.error?.fields || {};
+  if (!startAfter) {
+    toast("Draft saved", "ok", 4000);
+    s.focusTitle = true;
+    renderSetup(s.sessionId);
+    return true;
+  }
+  s.starting = true;
+  s.startedAt = Date.now();
+  s.focusTitle = true;
+  renderSetupProgress(gen);
+  await launchSetupSession(s.sessionId, gen, {
+    retry: saved.status === "failed" || saved.status === "cancelled",
+  });
+  return true;
+}
+
+async function startSetup(gen) {
+  const s = state.setup;
+  if (s.starting || s.creating) return;
+  if (s.editMode && s.sessionId) {
+    await saveSetupEdit(gen, { startAfter: true });
+    return;
+  }
+  if (!setupFormIsValid(gen)) return;
+  s.starting = true;
+  s.startedAt = Date.now();
+  s.focusTitle = true;
+  if (!s.sessionId) {
+    s.creating = true;
+    renderSetupProgress(gen);
+    let created;
+    try {
+      created = await api("/setup/sessions", { method: "POST", body: setupPayload(), idempotencyKey: uid() });
+    } catch (err) {
+      if (!isCurrent(gen)) return;
+      showSetupRejection(err, gen);
+      return;
+    }
+    if (!isCurrent(gen)) {
+      s.creating = false;
+      s.starting = false;
+      s.session = created;
+      s.sessionId = created.session_id;
+      s.form.apiKey = "";
+      return;
+    }
+    s.session = created;
+    s.sessionId = created.session_id;
+    s.form.apiKey = "";
+    s.creating = false;
+    history.replaceState(null, "", `#/setup/${encodeURIComponent(created.session_id)}`);
+    renderSetupProgress(gen);
+  }
+  await launchSetupSession(s.sessionId, gen);
+}
+
+async function launchSetupSession(sessionId, gen, options = {}) {
+  const s = state.setup;
+  const retry = Boolean(options.retry);
+  if (!s.starting) {
+    s.starting = true;
+    s.startedAt = Date.now();
+    s.startError = "";
+    s.errorFields = {};
+  }
+  beginSetupPolling(sessionId, gen);
+  try {
+    const action = retry ? ":retry" : ":start";
+    const started = await api(`/setup/sessions/${encodeURIComponent(sessionId)}${action}`, {
+      method: "POST",
+      body: { reason: retry ? "retry guided setup" : "guided setup", actor: currentActor() },
+      idempotencyKey: uid(),
+    });
+    if (!isCurrent(gen)) return;
+    s.session = started;
+    s.sessionId = started.session_id || sessionId;
+    s.startError = started.error?.detail || "";
+    s.errorFields = started.error?.fields || {};
+    if (started.status === "failed" || started.status === "cancelled") {
+      s.starting = false;
+      s.creating = false;
+      stopSetupPoll();
+      s.focusTitle = true;
+      renderSetup(sessionId);
+      return;
+    }
+    // 202: the durable job is queued/running. Polling owns the transition to
+    // a run (or a failure) from here; no long request is held open.
+    s.creating = false;
+    if (started.run_id) s.watchRunId = started.run_id;
+    renderSetupProgress(gen);
+  } catch (err) {
+    if (!isCurrent(gen)) return;
+    s.starting = false;
+    s.creating = false;
+    s.startError = err.message || String(err);
+    s.errorFields = err.payload?.fields || {};
+    try {
+      const fresh = await api(`/setup/sessions/${encodeURIComponent(sessionId)}`);
+      if (isCurrent(gen)) s.session = fresh;
+    } catch { /* keep the original error */ }
+    stopSetupPoll();
+    if (isCurrent(gen)) renderSetup(s.sessionId);
   }
 }
 
-function setupStepView(step) {
-  if (step === 1) return setupRepoView();
-  if (step === 2) return setupBenchmarkView();
-  if (step === 3) return setupModelView();
-  if (step === 4) return setupAssistantView();
-  return setupReviewView();
+function stopSetupPoll() {
+  clearTimeout(state.setup.poll);
+  state.setup.poll = null;
+  state.setup.pollSession = "";
 }
 
-function setupAside() {
+function openSetupRun(runId) {
   const s = state.setup;
-  const est = setupEstimated();
-  const options = s.options || {};
-  const capacity = options.capacity;
-  const concurrency = setupConcurrencyPreview();
-  const provider = setupProvider();
-  const model = selectedSetupModel();
-  return `<div class="card setup-summary">
-    <div class="kicker">Selection</div>
-    <div class="small mt-8">
-      <div class="flex between gap-8"><span class="muted">repository</span><span class="mono tiny truncate">${esc(s.form.repoUrl || "not set")}</span></div>
-      <div class="flex between gap-8 mt-4"><span class="muted">benchmarks</span><span class="mono">${est.versions}</span></div>
-      <div class="flex between gap-8 mt-4"><span class="muted">task rows</span><span class="mono">${est.tasks}</span></div>
-      <div class="flex between gap-8 mt-4"><span class="muted">estimated trials</span><span class="mono">${est.trials}</span></div>
-      <div class="flex between gap-8 mt-4"><span class="muted">concurrency</span><span class="mono">${fmtNum(concurrency.value)} · ${esc(concurrency.source)}</span></div>
-      <div class="flex between gap-8 mt-4"><span class="muted">model</span><span class="mono tiny truncate">${esc(model?.model_id || s.form.modelRef || "not set")}</span></div>
-      <div class="flex between gap-8 mt-4"><span class="muted">key</span><span class="mono">${provider?.id === "benchy-fake" ? "not required" : provider?.key_present || model?.key_present ? "configured" : (s.form.apiKey || (s.form.useEnvKey && s.form.apiKeyEnv) ? "provided for this session" : "not configured")}</span></div>
-      <div class="flex between gap-8 mt-4"><span class="muted">assistant</span><span class="mono tiny">${esc(s.form.assistantHarness)}</span></div>
-    </div>
-    <hr class="sep" />
-    <div class="kicker">This machine</div>
-    <div class="muted small mt-8">${capacity ? `${esc(capacity.runtime)}${capacity.isolated ? " · isolated" : " · local process"}<br/>${capacity.docker_reachable ? "Docker reachable" : "Docker unavailable"}` : "Capacity unavailable"}</div>
-    <p class="muted small mt-8">No fake data: these values come from the API, and only key presence is ever returned.</p>
-    ${capacity && concurrency.reason ? `<details class="small mt-8"><summary>How concurrency was chosen</summary><p class="muted">${esc(concurrency.reason)}</p></details>` : ""}
-  </div>`;
+  s.starting = false;
+  s.creating = false;
+  s.watchRunId = "";
+  stopSetupPoll();
+  navigate(`runs/${encodeURIComponent(runId)}`);
 }
 
-function setupActions(back, nextLabel = "Continue") {
-  return `<div class="wizard-actions">
-    ${back ? `<button type="button" class="btn" data-setup-back>Back</button>` : `<a class="btn" href="#/">Cancel</a>`}
-    ${state.setup.editMode && nextLabel === "start" ? `<button type="button" class="btn" data-setup-save ${state.setup.starting ? "disabled" : ""}>Save draft</button>` : ""}
-    ${nextLabel === "start"
-      ? `<button type="button" class="btn btn-primary" data-setup-start ${state.setup.starting ? "disabled" : ""}>${state.setup.editMode ? "Save & start" : "Start evaluation"} →</button>`
-      : `<button type="button" class="btn btn-primary" data-setup-next>${esc(nextLabel)} →</button>`}
-  </div>`;
-}
-
-function setupRepoView() {
-  const f = state.setup.form;
-  return `<div class="card setup-panel" id="setup-panel">
-    <div class="kicker">Step 1 of 5</div>
-    <h2 id="setup-panel-title" tabindex="-1">Repository</h2>
-    <div class="card-sub mb-16">Public HTTPS URL, <code class="code">file://</code>, or a local path. The exact commit is resolved during start; nothing is written to the repository.</div>
-    <div class="field"><label for="setup-repo">Repository URL or local path</label>
-      <input id="setup-repo" type="text" autocomplete="off" spellcheck="false" placeholder="https://github.com/org/harness or ./local/repo" value="${esc(f.repoUrl)}" />
-      <div class="hint">Fixture: <button type="button" class="link link-button" data-setup-fixture>use fixture://demo-harness</button> · no network required.</div>
-    </div>
-    <div class="form-row">
-      <div class="field"><label for="setup-commit">Commit / branch</label><input id="setup-commit" type="text" autocomplete="off" spellcheck="false" placeholder="40-hex SHA, branch, or empty for HEAD" value="${esc(f.commit)}" /><div class="hint">Resolved at start by onboarding.</div></div>
-      <div class="field"><label for="setup-subdir">Subdirectory</label><input id="setup-subdir" type="text" autocomplete="off" spellcheck="false" value="${esc(f.subdir || ".")}" /><div class="hint">Relative path; no <code class="code">..</code>.</div></div>
-    </div>
-    <div class="field"><label for="setup-family">Benchmark family hint</label>
-      <select id="setup-family">${[["terminal-bench", "Terminal-Bench"], ["swe-bench", "SWE-bench"], ["custom", "Custom suite"]].map(([value, label]) => `<option value="${value}" ${f.benchmarkFamily === value ? "selected" : ""}>${label}</option>`).join("")}</select>
-      <div class="hint">A hint for the onboarding agent; deterministic gates decide what can run.</div>
-    </div>
-    <div class="notice info">Use an HTTPS URL or a local Git checkout. For a private repository, configure the host Git credential helper before starting. Keep credentials out of the URL.</div>
-    ${setupActions(false)}
-  </div>`;
-}
-
-function setupBenchmarkView() {
-  const f = state.setup.form;
-  const options = state.setup.options || {};
-  const versions = options.benchmark_versions || [];
-  const selected = new Set(f.benchmarkIds);
-  const tasks = setupVersionTasks();
-  const selectedTasks = new Set(f.taskIds);
-  const chosen = setupSelectedVersions();
-  return `<div class="card setup-panel" id="setup-panel">
-    <div class="kicker">Step 2 of 5</div>
-    <h2 id="setup-panel-title" tabindex="-1">Benchmark and scope</h2>
-    <div class="card-sub mb-16">Choose one or more immutable benchmark versions. Every version shows task count, health, and verifier mode from the API.</div>
-    ${versions.length ? `<div class="choice-list">
-      ${versions.map((version) => `<label class="choice-card ${selected.has(version.benchmark_version_id) ? "selected" : ""}">
-        <input type="checkbox" name="setup-version" value="${esc(version.benchmark_version_id)}" ${selected.has(version.benchmark_version_id) ? "checked" : ""} />
-        <span class="choice-body">
-          <span class="flex between center gap-8 wrap"><span class="choice-title">${esc(version.benchmark_name)} <span class="faint">@${esc(version.version)}</span></span>${badge(version.health || "unknown")}</span>
-          <span class="choice-meta">${version.task_count} tasks · ${esc(version.verifier_mode)} verifier · ${esc(version.license || "license unknown")}</span>
-          <span class="choice-meta mono tiny truncate">${esc(version.benchmark_version_id)}</span>
-        </span>
-      </label>`).join("")}
-    </div>` : `<div class="empty"><h3>No benchmark versions</h3><p>Register a suite or use the fixture demo before starting a run.</p><a class="btn" href="#/benchmarks">Open benchmarks</a></div>`}
-
-    <div class="flex between center mt-20 wrap gap-8"><div><div class="kicker">Scope</div><div class="muted small">Full runs every task in the selected versions. A subset is explicit and reproducible.</div></div>
-      <div class="seg" role="group" aria-label="Run scope"><button type="button" data-setup-scope="full" class="${f.scope === "full" ? "active" : ""}">Full run</button><button type="button" data-setup-scope="subset" class="${f.scope === "subset" ? "active" : ""}">Subset</button></div>
-    </div>
-
-    ${f.scope === "full" ? `<div class="notice info mt-12"><div><strong>${setupEstimated().tasks} task rows</strong> across ${chosen.length} version(s) will run. All tasks are selected by id.</div></div>` : `
-      <div class="flex between center mt-16 wrap gap-8"><div class="kicker">Tasks · ${selectedTasks.size} selected</div><div class="flex gap-6"><button type="button" class="btn btn-small" data-setup-tasks-all>Select all</button><button type="button" class="btn btn-small" data-setup-tasks-none>Clear</button></div></div>
-      <div class="task-groups mt-8">${chosen.length ? chosen.map((version) => `<div class="task-group">
-        <div class="task-group-head"><span>${esc(version.benchmark_name)} <span class="faint">@${esc(version.version)}</span></span>${badge(version.health || "unknown")}</div>
-        ${(version.tasks || []).map((task) => `<label class="check mb-6"><input type="checkbox" name="setup-task" value="${esc(task.task_id)}" ${selectedTasks.has(task.task_id) ? "checked" : ""} /><span class="grow"><span class="name">${esc(task.task_id)}</span><span class="meta">${esc(task.verifier_mode || version.verifier_mode)} · ${esc(task.health || version.health || "unknown")}</span></span></label>`).join("")}
-      </div>`).join("") : `<div class="muted small">Select at least one benchmark version to load tasks.</div>`}</div>
-      ${tasks.length && !selectedTasks.size ? `<div class="notice warn mt-12"><div>A subset needs at least one task.</div></div>` : ""}
-    `}
-    ${setupActions(true)}
-  </div>`;
-}
-
-function setupModelView() {
-  const f = state.setup.form;
-  const provider = setupProvider();
-  const providers = state.setup.options?.providers || [];
-  const models = provider?.models || [];
-  const model = selectedSetupModel();
-  const configuredKey = provider?.key_present || model?.key_present;
-  const fake = provider?.id === "benchy-fake";
-  const usesCustom = f.modelMode === "custom" || !models.length;
-  return `<div class="card setup-panel" id="setup-panel">
-    <div class="kicker">Step 3 of 5</div>
-    <h2 id="setup-panel-title" tabindex="-1">Model and provider</h2>
-    <div class="card-sub mb-16">Pick an existing endpoint model or point Benchy at an OpenAI-compatible endpoint. Keys are write-only; the UI only reads key presence.</div>
-    <div class="field"><label for="setup-provider">Provider</label>
-      <select id="setup-provider">${providers.map((p) => `<option value="${esc(p.id)}" ${f.provider === p.id ? "selected" : ""}>${esc(p.label)} · ${p.model_count} model(s) · ${p.key_present ? "key configured" : "no key"}</option>`).join("")}</select>
-      ${provider ? `<div class="hint">${esc(provider.selection_hint)}${provider.base_url ? ` · ${esc(provider.base_url)}` : ""}</div>` : ""}
-    </div>
-    ${models.length ? `<div class="flex between center wrap gap-8 mt-4"><div class="kicker">Model source</div><div class="seg" role="group" aria-label="Model source"><button type="button" data-setup-model-mode="configured" class="${f.modelMode === "configured" ? "active" : ""}">Configured model</button><button type="button" data-setup-model-mode="custom" class="${f.modelMode === "custom" ? "active" : ""}">Other model id</button></div></div>` : ""}
-    ${usesCustom ? `<div class="field mt-12"><label for="setup-model-input">Model id</label><input id="setup-model-input" type="text" autocomplete="off" spellcheck="false" placeholder="vendor/model or fixture-model" value="${esc(f.modelRef)}" /><div class="hint">Sent as <code class="code">model_ref</code>. The provider and base URL are stored with this session.</div></div>` : `<div class="field mt-12"><label for="setup-model-select">Model</label><select id="setup-model-select">${models.map((m) => `<option value="${esc(m.ref)}" ${f.modelRef === m.ref ? "selected" : ""}>${esc(m.model_label || m.model_id)} · ${esc(m.model_id)} · ${costStatusLabel(m.cost_status ?? (m.price_known ? "KNOWN" : "UNKNOWN"))}</option>`).join("")}</select><div class="hint">${model ? `${esc(model.label || "")} · ${esc(model.base_url || "base URL from endpoint")} · ${costStatusLabel(model.cost_status ?? (model.price_known ? "KNOWN" : "UNKNOWN"))}` : "Configured endpoint model."}</div></div>`}
-    ${usesCustom || f.provider === "openai-compatible" || !provider?.base_url ? `<div class="field"><label for="setup-base-url">Base URL ${f.provider === "openai-compatible" || usesCustom ? "" : "(optional)"}</label><input id="setup-base-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1" value="${esc(f.baseUrl || provider?.base_url || "")}" /><div class="hint">Required for a new endpoint. Presets can fill this in when left empty.</div></div>` : ""}
-    <div class="notice ${fake || configuredKey ? "ok" : "warn"} mt-8"><div><strong>${fake ? "No API key required." : configuredKey ? "A key is already configured for this provider." : "No API key detected for this provider."}</strong> ${fake ? "The fixture provider is deterministic and local." : configuredKey ? "Leave the key field blank to reuse it. Supplying a new key replaces the session-scoped reference." : "Enter a key for this session, or name an environment variable that the API host can read."}</div></div>
-    <label class="check mt-12"><input type="checkbox" id="setup-use-env" ${f.useEnvKey ? "checked" : ""} /><span><span class="name">Use an environment variable instead of a pasted key</span><span class="meta">The API resolves the value at use time; nothing is written to disk.</span></span></label>
-    ${f.useEnvKey
-      ? `<div class="field mt-12"><label for="setup-api-key-env">API key environment variable</label><input id="setup-api-key-env" type="text" autocomplete="off" spellcheck="false" placeholder="OPENROUTER_API_KEY" value="${esc(f.apiKeyEnv)}" /><div class="hint">Name only — never the secret value.</div></div>`
-      : `<div class="field mt-12"><label for="setup-api-key">API key ${configuredKey ? "(leave blank to reuse configured key)" : ""}</label><input id="setup-api-key" type="password" autocomplete="new-password" spellcheck="false" placeholder="${f.apiKey ? "key captured for this session — not displayed" : configuredKey ? "configured — not displayed" : "paste key for this session"}" value="" /><div class="hint">Written to a 0600 secret file when supplied. It is never rendered back, never logged, and never included in the run spec.</div></div>`}
-    <div class="flex between center wrap gap-8 mt-12">
-      <button type="button" class="btn" data-setup-test ${state.setup.test?.loading ? "disabled" : ""} ${setupTestDisabledReason() ? "disabled" : ""}>${state.setup.test?.loading ? "Testing…" : "Test connection"}</button>
-      <span class="muted tiny" id="setup-test-reason">${esc(setupTestDisabledReason() || "Checks GET /models and one minimal chat completion. No run is started and the key is never displayed.")}</span>
-    </div>
-    ${setupTestNotice()}
-    ${model?.endpoint_id ? `<div class="flex between center wrap gap-8 mt-12"><div><div class="kicker">Stored key</div><div class="hint">Replace writes a new value through the 0600 secret layer. Delete clears the reference and the managed file.</div></div><div class="flex gap-6 wrap"><button type="button" class="btn btn-small" data-setup-rotate-key ${f.useEnvKey && !f.apiKeyEnv && !f.apiKey ? "disabled" : ""}>Replace stored key</button><button type="button" class="btn btn-small btn-ghost" data-setup-delete-key ${configuredKey ? "" : "disabled"}>Delete stored key</button></div></div>` : ""}
-    ${setupActions(true)}
-  </div>`;
-}
-
-function setupAssistantView() {
-  const f = state.setup.form;
-  const assistants = state.setup.options?.assistant_harnesses || [];
-  const selected = assistants.find((a) => a.id === f.assistantHarness);
-  const selectedAvailable = selected ? (selected.available ?? selected.installed) : false;
-  const selectedReason = selected?.unavailable_reason || selected?.selection_hint || "Not installed on the API host.";
-  return `<div class="card setup-panel" id="setup-panel">
-    <div class="kicker">Step 4 of 5</div>
-    <h2 id="setup-panel-title" tabindex="-1">Assistant harness</h2>
-    <div class="card-sub mb-16">The assistant explores the repository and helps set up the environment. The repository harness discovered by onboarding remains the executable under measurement.</div>
-    <div class="choice-list">
-      ${assistants.map((a) => {
-        const available = a.available ?? a.installed;
-        return `<label class="choice-card ${f.assistantHarness === a.id ? "selected" : ""}">
-        <input type="radio" name="setup-assistant" value="${esc(a.id)}" ${f.assistantHarness === a.id ? "checked" : ""} />
-        <span class="choice-body">
-          <span class="flex between center gap-8 wrap"><span class="choice-title">${esc(a.label)}${a.builtin ? ' <span class="badge plain">built-in</span>' : ""}</span>${badge(available ? (a.status === "builtin" ? "built-in" : "available") : "unavailable")}</span>
-          <span class="choice-meta">${available ? `Detected on the API host${a.path ? ` · ${esc(a.path)}` : ""}` : esc(a.unavailable_reason || a.selection_hint || "Not installed on the API host.")}</span>
-        </span>
-      </label>`;
-      }).join("")}
-    </div>
-    ${selected && !selectedAvailable ? `<div class="notice warn mt-12" role="status"><div><strong>Assistant unavailable — deterministic fallback.</strong> ${esc(selectedReason)} Benchy records the selection and uses the deterministic scanner, then runs the same nine gates. No assistant command runs and no model capability is claimed.${selected.fallback ? ` <span class="mono small">fallback: ${esc(selected.fallback)}</span>` : ""}</div></div>` : ""}
-    <div class="notice info mt-12"><div><strong>What the assistant does:</strong> it reads the repository, proposes install/entrypoint/headless details, and helps diagnose the environment. It cannot edit tests, the verifier, or gold outputs. Nine deterministic gates decide whether a manifest can freeze.</div></div>
-    ${setupActions(true)}
-  </div>`;
-}
-
-function setupReviewView() {
-  const f = state.setup.form;
-  const versions = setupSelectedVersions();
-  const provider = setupProvider();
-  const model = selectedSetupModel();
-  const assistant = (state.setup.options?.assistant_harnesses || []).find((a) => a.id === f.assistantHarness);
-  const est = setupEstimated();
-  const concurrency = setupConcurrencyPreview();
-  const warnings = setupWarnings();
-  return `<div class="card setup-panel" id="setup-panel">
-    <div class="kicker">Step 5 of 5</div>
-    <h2 id="setup-panel-title" tabindex="-1">Review and start</h2>
-    <div class="card-sub mb-16">Everything below comes from the selected API records. Starting saves a replayable setup session, then resolves the repo, gates the manifest, plans, and queues the run.</div>
-    <div class="review-grid">
-      <div class="review-block"><div class="kicker">Repository</div><div class="mono small break">${esc(f.repoUrl)}</div><div class="muted tiny mt-4">${f.commit ? `commit ${esc(f.commit)}` : "HEAD"} · subdir ${esc(f.subdir || ".")} · ${esc(f.benchmarkFamily)}</div></div>
-      <div class="review-block"><div class="kicker">Model</div><div class="small">${esc(model?.model_label || f.modelRef)}</div><div class="muted tiny mt-4">${esc(provider?.label || f.provider)} · ${esc(model?.model_id || f.modelRef)} · ${f.useEnvKey ? `env ${esc(f.apiKeyEnv || "not set")}` : provider?.id === "benchy-fake" ? "no key required" : "key " + (provider?.key_present || model?.key_present ? "configured" : f.apiKey ? "provided (write-only)" : "not configured")}</div><div class="muted tiny mt-4">${costStatusOf(model?.cost_status ?? (model?.price_known ? "KNOWN" : "UNKNOWN")) === "UNKNOWN" ? "price unknown — cost will be disclosed as unknown if observed" : costStatusOf(model?.cost_status ?? "KNOWN") === "KNOWN_FREE" ? "known free — $0.00 is the true price" : "price known"}</div></div>
-      <div class="review-block"><div class="kicker">Assistant</div><div class="small">${esc(assistant?.label || f.assistantHarness)}</div><div class="muted tiny mt-4">${assistant && (assistant.available ?? assistant.installed) ? (assistant.status === "builtin" ? "built-in · repository harness" : "available on API host") : `unavailable · deterministic scanner fallback`}</div></div>
-      <div class="review-block"><div class="kicker">Scope</div><div class="small">${f.scope === "full" ? "Full benchmark" : `${(f.taskIds || []).length} selected task id(s)`}</div><div class="muted tiny mt-4">${versions.length} version(s) · ${est.tasks} task row(s) · ${est.trials} trial(s)</div></div>
-    </div>
-    <div class="table-wrap mt-16"><table><thead><tr><th>Benchmark version</th><th>Tasks</th><th>Verifier</th><th>Health</th></tr></thead><tbody>${versions.map((v) => `<tr><td><strong>${esc(v.benchmark_name)}</strong> <span class="faint">@${esc(v.version)}</span></td><td class="mono">${v.task_count}</td><td class="mono tiny">${esc(v.verifier_mode)}</td><td>${badge(v.health || "unknown")}</td></tr>`).join("")}</tbody></table></div>
-    <div class="form-row-3 mt-16">
-      <div class="field"><label for="setup-trials">Trials per task</label><input id="setup-trials" type="number" min="1" max="50" value="${Number(f.trialsPerTask || 1)}" /></div>
-      <div class="field"><label for="setup-repeats">Verifier repeats</label><input id="setup-repeats" type="number" min="1" max="10" value="${Number(f.verificationRepeats || 2)}" /></div>
-      <div class="field"><label for="setup-max-usd">Benchmark model budget (USD)</label><input id="setup-max-usd" type="number" min="0" step="any" value="${f.maxUsd ?? ""}" aria-describedby="setup-budget-hint" /><div class="hint" id="setup-budget-hint">Leave blank for token limits only. Enter 0 with a known-free model and built-in setup.</div></div>
-      <div class="field"><label for="setup-max-prompt">Prompt token cap</label><input id="setup-max-prompt" type="number" min="1" value="${Number(f.maxPromptTokens) || ""}" placeholder="Use default" /></div>
-      <div class="field"><label for="setup-max-completion">Completion token cap</label><input id="setup-max-completion" type="number" min="1" value="${Number(f.maxCompletionTokens) || ""}" placeholder="Use default" /></div>
-    </div>
-    <div class="form-row">
-      <div class="field"><label for="setup-wall-clock">Max wall clock (seconds)</label><input id="setup-wall-clock" type="number" min="1" max="604800" value="${Number(f.maxWallClockS || 3600)}" /></div>
-      <div class="field"><span class="kicker">Estimated trials</span><div class="estimate-box"><strong class="mono">${est.trials}</strong><span class="muted small">${est.tasks} task rows × ${Number(f.trialsPerTask || 1)} trial(s) × 1 model</span></div></div>
-    </div>
-    <div class="form-row mt-16">
-      <div class="field"><label for="setup-concurrency">Max concurrency</label><input id="setup-concurrency" type="number" min="1" max="64" placeholder="recommended (${fmtNum(concurrency.recommended || concurrency.value)})" value="${f.concurrency ?? ""}" /><div class="hint">Leave blank to use the recommended slot count.</div></div>
-      <div class="field"><span class="kicker">Concurrency source</span><div class="estimate-box"><strong class="mono">${fmtNum(concurrency.value)} · ${esc(concurrency.source)}</strong><span class="muted small">${esc(concurrency.reason)}</span></div></div>
-    </div>
-    ${concurrency.source === "default" ? `<div class="notice warn mt-4"><div><strong>Capacity has no usable recommendation right now.</strong> ${esc(concurrency.reason)}</div></div>` : ""}
-    ${warnings.length ? `<div class="notice warn mt-4"><div>${warnings.map(esc).join("<br/>")}</div></div>` : ""}
-    <p class="muted small mt-12">Start returns immediately: the setup is saved and the worker takes it from there, so you can close this page.</p>
-    ${setupActions(true, "start")}
-  </div>`;
-}
-
-function setupStartingView() {
+function beginSetupPolling(sessionId, gen) {
+  if (!sessionId) return;
+  if (state.setup.poll && state.setup.pollSession === sessionId) return;
+  stopSetupPoll();
+  state.setup.pollSession = sessionId;
   const s = state.setup;
+  const live = () => isCurrent(gen) && state.route === "setup" && s === state.setup;
+  const tick = async () => {
+    if (!live()) return;
+    try {
+      const session = await api(`/setup/sessions/${encodeURIComponent(sessionId)}`);
+      if (!live()) return;
+      s.sessionId = sessionId;
+      s.session = session;
+      if (session.job?.started_at) s.startedAt = Number(session.job.started_at) * 1000;
+      if (session.status === "failed" || session.status === "cancelled") {
+        s.starting = false;
+        s.creating = false;
+        s.startError = session.error?.detail || s.startError || (session.status === "cancelled" ? "Setup was cancelled." : "Setup failed.");
+        s.errorFields = session.error?.fields || {};
+        stopSetupPoll();
+        s.focusTitle = true;
+        renderSetup(sessionId);
+        return;
+      }
+      if (session.run_id) {
+        s.watchRunId = session.run_id;
+        const run = await api(`/runs/${encodeURIComponent(session.run_id)}`);
+        if (!live()) return;
+        s.run = run;
+        const counts = run.trial_counts || {};
+        const finished = (counts.VERDICT || 0) + (counts.DEAD || 0);
+        // The first finished trial (or anything that ends or stops the run)
+        // hands over to the run page, which owns everything after this.
+        if (finished > 0 || !["PLANNED", "QUEUED", "RUNNING", "DRAFT"].includes(run.status)) {
+          toast("Evaluation started", "ok", 5000);
+          openSetupRun(session.run_id);
+          return;
+        }
+        await loadHealth();
+        if (!live()) return;
+      }
+      renderSetupProgress(gen);
+    } catch { /* keep the last honest state; the next poll retries */ }
+    if (live()) s.poll = setTimeout(tick, 1200);
+  };
+  s.poll = setTimeout(tick, 400);
+}
+
+/* ---- progress ---------------------------------------------------- */
+const setupSeconds = (s) => (s < 60 ? `${Math.max(0, Math.round(s))}s` : `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`);
+
+/* Discovery, build, checks and the first trial, each with what it took. */
+function setupSteps(session, { failed = false } = {}) {
+  const s = state.setup;
+  const job = session?.job || {};
+  const progress = session?.progress || {};
+  const history = job.phases || [];
+  const runId = s.watchRunId || session?.run_id || "";
+  // A failed job's phase reads "failed"; the step it stopped in is the last real one.
+  const phase = failed ? String(history.filter((entry) => SETUP_PHASE_ORDER.includes(entry.phase)).pop()?.phase || "") : String(job.phase || progress.phase || "");
+  const index = runId ? SETUP_PHASE_ORDER.length : Math.max(0, SETUP_PHASE_ORDER.indexOf(phase));
+  const at = (name) => Number(history.find((entry) => entry.phase === name)?.at || 0);
+  const steps = [...SETUP_PHASE_ORDER, "trial"].map((name, i) => {
+    const status = i < index ? "done" : i === index ? (failed ? "failed" : "current") : "waiting";
+    const start = at(name);
+    const end = SETUP_PHASE_ORDER.slice(i + 1).map(at).find(Boolean) || Number(job.finished_at || 0);
+    return { name, status, label: name === "trial" ? "First trial" : SETUP_PHASE_LABELS[name], took: status === "done" && start && end >= start ? (end - start < 1 ? "<1s" : setupSeconds(end - start)) : "" };
+  });
+  const words = { done: "done", current: "in progress", waiting: "waiting", failed: "stopped here" };
+  return `<ol class="steps">${steps.map((step) => `<li class="${step.status}" ${step.status === "current" ? 'aria-current="step"' : ""}><span class="step-mark" aria-hidden="true">${step.status === "done" ? "✓" : step.status === "failed" ? "×" : ""}</span><span class="step-label">${esc(step.label)}</span><span class="step-note"><span class="sr-only">${words[step.status]} </span>${esc(step.took)}</span></li>`).join("")}</ol>`;
+}
+
+function setupLog(session) {
+  const job = session?.job || {};
+  const gates = session?.gates?.checks || [];
+  const lines = (job.phases || []).map((entry) => `${clock(entry.at)}  ${entry.phase}  ${entry.detail || ""}`);
+  gates.forEach((gate) => lines.push(`check ${gate.id || gate.gate_id}: ${gate.status}  ${gate.detail || ""}`));
+  return `<details class="quiet-details" data-setup-open="log" ${state.setup.open.log ? "open" : ""}><summary>Log</summary>
+    <pre class="codeblock">${esc(lines.join("\n") || "Nothing logged yet.")}</pre></details>`;
+}
+
+const setupRepoName = (url) => String(url || "").replace(/\/+$/, "").split("/").pop()?.replace(/\.git$/, "") || "harness";
+
+function renderSetupProgress(gen) {
+  const s = state.setup;
+  const app = pageHost(gen);
+  if (!app) return;
   const session = s.session || {};
   const job = session.job || {};
   const progress = session.progress || {};
-  const startedAtMs = job.started_at ? Number(job.started_at) * 1000 : s.startedAt;
-  const elapsed = startedAtMs ? Math.max(0, Math.round((Date.now() - startedAtMs) / 1000)) : 0;
-  const percent = Number(progress.percent || 0);
-  const phase = String(job.phase || progress.phase || "");
-  const phaseIndex = SETUP_PHASE_ORDER.indexOf(phase);
-  const activeIndex = phaseIndex < 0 ? 0 : phaseIndex;
-  const jobStatus = String(job.status || progress.job_status || "");
+  const startedMs = job.started_at ? Number(job.started_at) * 1000 : s.startedAt;
+  const elapsed = startedMs ? Math.max(0, (Date.now() - startedMs) / 1000) : 0;
+  const run = s.watchRunId ? s.run : null;
+  const counts = run?.trial_counts || {};
+  const total = Object.values(counts).reduce((n, v) => n + Number(v || 0), 0);
   const cancelRequested = Boolean(job.cancel_requested || progress.cancel_requested);
-  const active = jobStatus === "queued" || jobStatus === "running" || (!jobStatus && Boolean(s.sessionId));
-  const title = jobStatus === "queued"
-    ? "Setup queued for the worker"
-    : (SETUP_PHASE_LABELS[phase] ? SETUP_PHASE_LABELS[phase] : "Resolving the repository and starting the run");
-  return `<div class="card setup-panel setup-starting" id="setup-panel" data-setup-starting>
-    <div class="flex between center wrap gap-8"><div><div class="kicker">Setting up · ${esc(jobStatus || "working")}</div><h2 id="setup-panel-title" tabindex="-1">${esc(s.creating ? "Saving the setup session" : title)}</h2></div><span class="spinner"></span></div>
-    <div class="card-sub mt-8">${esc(progress.message || (s.creating ? "Validating the selected inputs with the setup API." : "The durable setup job is running through onboarding, gates, freeze, planning, and queue."))}</div>
-    <div class="confidence mt-16"><span class="small">${percent}%</span><div class="bar"><i style="width:${percent}%"></i></div><span class="small mono">${elapsed}s elapsed</span></div>
-    <div class="setup-timeline mt-20">
-      ${SETUP_PHASE_ORDER.map((name, index) => `<div class="setup-stage ${index === activeIndex ? "active" : index < activeIndex ? "done" : ""}"><span class="stage-dot"></span><span>${esc(SETUP_PHASE_LABELS[name])}</span></div>`).join("")}
-    </div>
-    ${cancelRequested ? `<div class="notice warn mt-16"><div>Cancel requested. The job stops at the next phase boundary; a blocking clone or gate call cannot be interrupted mid-call.</div></div>` : ""}
-    <div class="muted small mt-16">Reloading this page resumes the same setup job.</div>
-    <div class="flex gap-8 mt-16 wrap">
-      ${active && !cancelRequested && s.sessionId ? `<button type="button" class="btn btn-small btn-ghost" data-setup-cancel>Cancel setup</button>` : ""}
-      <a class="btn btn-small" href="#/runs">Leave and open runs</a>
-      ${s.sessionId ? `<a class="btn btn-small btn-ghost" href="#/setup/${encodeURIComponent(s.sessionId)}">Session link</a>` : ""}
-    </div>
-${s.session?.assistant_availability && s.session.assistant_availability.available === false ? `<div class="notice warn mt-12" role="status"><div><strong>Assistant unavailable — using the deterministic scanner.</strong> ${esc(s.session.assistant_availability.reason || "")} ${esc(s.session.assistant_availability.fallback_note || "")}</div></div>` : ""}
-  </div>`;
+  const now = s.creating ? "Saving the setup"
+    : run ? `${run.status === "QUEUED" ? "Waiting for the worker" : "Running the first trial"}${total ? ` of ${fmtNum(total)}` : ""}`
+      : s.watchRunId ? "Starting the first trial"
+        : job.status === "queued" ? "Waiting for the worker" : (SETUP_PHASE_LABELS[job.phase] || "Starting");
+  const detail = s.watchRunId ? "The run page opens as soon as the first result is in." : (job.job_id && progress.message ? progress.message : "Saving your answers.");
+  const quiet = [];
+  if (Number(job.attempt) > 1) quiet.push(`Recovering: attempt ${Number(job.attempt)} of ${Number(job.max_attempts || job.attempt)}. No action needed.`);
+  if (session.assistant_availability?.available === false) quiet.push(`Assistant unavailable — using the deterministic scanner. ${session.assistant_availability.reason || ""}`);
+  // The server's saved limit, so a default it applied is never hidden.
+  if (session.budget) quiet.push(session.budget.max_usd == null ? "Spend limit: no dollar limit, token limits only." : `Spend limit: ${fmtMoney(session.budget.max_usd)}.`);
+  const stalled = Boolean(state.health && state.health.worker && !state.health.worker.running);
+  const runLink = s.watchRunId ? `<a class="btn" href="#/runs/${encodeURIComponent(s.watchRunId)}">Open run</a>` : "";
+  keepFocus(() => {
+    app.innerHTML = `<div class="progress-view" data-setup-starting>
+      <div class="page-head"><div><h1 id="setup-panel-title" tabindex="-1">Setting up ${esc(setupRepoName(s.form.repoUrl || session.repo?.repo_url))}</h1><p class="sub">Nothing to do, and you can leave. Reloading this page resumes the same setup.</p></div>
+        <div class="elapsed"><strong>${setupSeconds(elapsed)}</strong><span>elapsed</span></div></div>
+      <div class="now" role="status"><span class="spinner" aria-hidden="true"></span><div><strong>${esc(now)}</strong><span>${esc(detail)}</span></div></div>
+      ${setupSteps(session)}
+      ${quiet.map((line) => `<p class="quiet-line">${esc(line)}</p>`).join("")}
+      ${cancelRequested ? `<div class="notice warn mt-16"><div>Cancel requested. It stops after the current step finishes.</div></div>` : ""}
+      ${setupLog(session)}
+      <div class="flex gap-8 wrap mt-24">${runLink}
+        ${!s.watchRunId && !cancelRequested && s.sessionId && !s.creating ? `<button type="button" class="btn btn-ghost" data-setup-cancel>Cancel setup</button>` : ""}
+        <a class="btn btn-ghost" href="#/runs">Leave and open runs</a></div>
+      ${stalled ? alertBar("The background worker is stopped, so nothing will progress. Restart benchy up, then reload.", '<button type="button" class="btn" data-reload>Reload</button>') : ""}
+    </div>`;
+    $$("[data-setup-open]").forEach((node) => node.addEventListener("toggle", () => { s.open[node.dataset.setupOpen] = node.open; }));
+    $("[data-reload]")?.addEventListener("click", () => location.reload());
+    bindSetupCancel(s.sessionId);
+  });
+  if (s.focusTitle) {
+    s.focusTitle = false;
+    requestAnimationFrame(() => $("#setup-panel-title")?.focus());
+  }
 }
 
 function bindSetupCancel(sessionId) {
@@ -3037,582 +3796,10 @@ function bindSetupCancel(sessionId) {
   });
 }
 
-function resetSetupTest() {
-  state.setup.test = { loading: false, result: null, error: "" };
-}
-
-async function testSetupConnection() {
-  const s = state.setup;
-  if (s.test?.loading) return;
-  captureSetupStep(3);
-  const reason = setupTestDisabledReason();
-  if (reason) {
-    s.test = { loading: false, result: null, error: reason };
-    renderSetup(s.sessionId);
-    return;
-  }
-  s.test = { loading: true, result: null, error: "" };
-  renderSetup(s.sessionId);
-  try {
-    const result = await api("/setup/provider:test-connection", {
-      method: "POST",
-      body: setupConnectionPayload(),
-    });
-    s.test = { loading: false, result, error: "" };
-  } catch (err) {
-    s.test = { loading: false, result: null, error: err.message || "Connection test failed." };
-  }
-  renderSetup(s.sessionId);
-}
-
-async function rotateSetupKey() {
-  const s = state.setup;
-  captureSetupStep(3);
-  const endpointId = selectedSetupModel()?.endpoint_id;
-  if (!endpointId) {
-    s.test = { loading: false, result: null, error: "Select a configured endpoint model first." };
-    renderSetup(s.sessionId);
-    return;
-  }
-  const body = { reason: "guided setup key rotation" };
-  if (s.form.useEnvKey && s.form.apiKeyEnv) body.api_key_env = s.form.apiKeyEnv;
-  else if (s.form.apiKey) body.api_key = s.form.apiKey;
-  else {
-    s.test = { loading: false, result: null, error: "Enter a new key or environment variable name first." };
-    renderSetup(s.sessionId);
-    return;
-  }
-  try {
-    const result = await api(`/endpoints/${encodeURIComponent(endpointId)}:rotate-key`, {
-      method: "POST",
-      body,
-      idempotencyKey: uid(),
-    });
-    s.form.apiKey = "";
-    s.form.useEnvKey = false;
-    await loadSetupOptions(true);
-    s.test = {
-      loading: false,
-      error: "",
-      result: {
-        ok: true,
-        verdict: result.key_present ? "pass" : "warn",
-        title: "Key reference replaced",
-        detail: result.key_present ? "The new key reference resolves in this API process." : "The reference was saved but does not resolve yet.",
-        action: "Test the connection, then continue to review.",
-        provider: setupProvider()?.id || s.form.provider,
-        model_id: selectedSetupModel()?.model_id || s.form.modelRef,
-        base_url: selectedSetupModel()?.base_url || s.form.baseUrl,
-        key: { source: result.key_source, present: Boolean(result.key_present), managed: Boolean(result.managed) },
-        warnings: result.warnings || [],
-      },
-    };
-  } catch (err) {
-    s.test = { loading: false, result: null, error: err.message || "Key rotation failed." };
-  }
-  renderSetup(s.sessionId);
-}
-
-async function deleteSetupKey() {
-  const s = state.setup;
-  const endpointId = selectedSetupModel()?.endpoint_id;
-  if (!endpointId) return;
-  if (!window.confirm("Delete this endpoint's key reference? The managed 0600 file is removed; an external environment variable or secret source is left in place.")) return;
-  try {
-    const result = await api(`/endpoints/${encodeURIComponent(endpointId)}/key?reason=${encodeURIComponent("guided setup key delete")}`, {
-      method: "DELETE",
-      idempotencyKey: uid(),
-    });
-    await loadSetupOptions(true);
-    s.test = {
-      loading: false,
-      error: "",
-      result: {
-        ok: true,
-        verdict: "warn",
-        title: result.already_absent ? "No stored key to delete" : "Stored key deleted",
-        detail: result.already_absent ? "The endpoint already had no key reference." : "The endpoint no longer carries a key reference.",
-        action: "Paste a new key or choose an environment variable before starting a run that needs authentication.",
-        provider: setupProvider()?.id || s.form.provider,
-        model_id: selectedSetupModel()?.model_id || s.form.modelRef,
-        base_url: selectedSetupModel()?.base_url || s.form.baseUrl,
-        key: { source: "none", present: false, managed: false },
-        warnings: result.warnings || [],
-      },
-    };
-  } catch (err) {
-    s.test = { loading: false, result: null, error: err.message || "Key delete failed." };
-  }
-  renderSetup(s.sessionId);
-}
-
-function bindSetupStep(step) {
-  const s = state.setup;
-  $("[data-setup-fixture]")?.addEventListener("click", () => {
-    const el = $("#setup-repo");
-    if (el) { el.value = "fixture://demo-harness"; el.focus(); }
-  });
-  $$("[data-setup-goto]").forEach((button) => button.addEventListener("click", () => {
-    if (!captureSetupStep(s.step)) { renderSetup(s.sessionId); return; }
-    s.step = Number(button.dataset.setupGoto);
-    s.formError = "";
-    s.focusStep = true;
-    renderSetup(s.sessionId);
-  }));
-  $("[data-setup-back]")?.addEventListener("click", () => {
-    if (!captureSetupStep(s.step)) { renderSetup(s.sessionId); return; }
-    s.step = Math.max(1, s.step - 1);
-    s.formError = "";
-    s.focusStep = true;
-    renderSetup(s.sessionId);
-  });
-  $("[data-setup-next]")?.addEventListener("click", () => {
-    if (!captureSetupStep(s.step) || !validateSetupStep(s.step)) { renderSetup(s.sessionId); return; }
-    s.step = Math.min(5, s.step + 1);
-    s.formError = "";
-    s.focusStep = true;
-    renderSetup(s.sessionId);
-  });
-  $("[data-setup-start]")?.addEventListener("click", () => startSetup(state.generation));
-  $("[data-setup-save]")?.addEventListener("click", () => saveSetupEdit(state.generation, { startAfter: false }));
-  $("[data-setup-test]")?.addEventListener("click", testSetupConnection);
-  $("[data-setup-rotate-key]")?.addEventListener("click", rotateSetupKey);
-  $("[data-setup-delete-key]")?.addEventListener("click", deleteSetupKey);
-  $("#setup-provider")?.addEventListener("change", (event) => {
-    captureSetupStep(3);
-    s.formError = "";
-    resetSetupTest();
-    s.form.provider = event.target.value;
-    clearSetupCredentials();
-    const provider = setupProvider();
-    const models = provider?.models || [];
-    s.form.baseUrl = models[0]?.base_url || s.form.baseUrl;
-    s.form.modelRef = models[0]?.ref || "";
-    s.form.modelMode = models.length ? "configured" : "custom";
-    renderSetup(s.sessionId);
-  });
-  $$("[data-setup-model-mode]").forEach((button) => button.addEventListener("click", () => {
-    captureSetupStep(3);
-    s.formError = "";
-    resetSetupTest();
-    s.form.modelMode = button.dataset.setupModelMode;
-    if (s.form.modelMode === "configured") s.form.modelRef = setupProvider()?.models?.[0]?.ref || s.form.modelRef;
-    renderSetup(s.sessionId);
-  }));
-  $("#setup-use-env")?.addEventListener("change", (event) => {
-    captureSetupStep(3);
-    s.formError = "";
-    resetSetupTest();
-    s.form.useEnvKey = event.target.checked;
-    if (s.form.useEnvKey && !s.form.apiKeyEnv) s.form.apiKeyEnv = setupProvider()?.api_key_env || "";
-    renderSetup(s.sessionId);
-  });
-  $("#setup-model-select")?.addEventListener("change", (event) => {
-    const previous = selectedSetupModel()?.endpoint_id;
-    s.form.modelRef = event.target.value;
-    const next = selectedSetupModel();
-    if (previous !== next?.endpoint_id) clearSetupCredentials();
-    s.form.baseUrl = next?.base_url || "";
-    resetSetupTest();
-    renderSetup(s.sessionId);
-  });
-  ["#setup-api-key", "#setup-api-key-env", "#setup-base-url", "#setup-model-input"].forEach((selector) => {
-    $(selector)?.addEventListener("input", () => {
-      captureSetupStep(3);
-      resetSetupTest();
-    });
-    $(selector)?.addEventListener("change", () => {
-      captureSetupStep(3);
-      resetSetupTest();
-    });
-  });
-  $$("[data-setup-scope]").forEach((button) => button.addEventListener("click", () => {
-    captureSetupStep(2);
-    s.formError = "";
-    s.form.scope = button.dataset.setupScope;
-    if (s.form.scope === "full") s.form.taskIds = [];
-    else s.form.taskIds = setupVersionTasks().map((task) => task.task_id);
-    renderSetup(s.sessionId);
-  }));
-  $$("input[name=setup-version]").forEach((input) => input.addEventListener("change", () => {
-    const previous = [...s.form.benchmarkIds];
-    captureSetupStep(2);
-    s.formError = "";
-    const next = $$("input[name=setup-version]:checked").map((box) => box.value);
-    const added = next.filter((id) => !previous.includes(id));
-    s.form.benchmarkIds = next;
-    if (s.form.scope === "subset") {
-      const available = new Set(setupVersionTasks().map((task) => task.task_id));
-      const additions = [];
-      if (added.length) {
-        added.forEach((id) => {
-          const version = (state.setup.options?.benchmark_versions || []).find((v) => v.benchmark_version_id === id);
-          (version?.tasks || []).forEach((task) => additions.push(task.task_id));
-        });
-      }
-      s.form.taskIds = Array.from(new Set([...(s.form.taskIds || []).filter((id) => available.has(id)), ...additions]));
-    }
-    renderSetup(s.sessionId);
-  }));
-  $$("input[name=setup-task]").forEach((input) => input.addEventListener("change", () => {
-    s.form.taskIds = $$("input[name=setup-task]:checked").map((box) => box.value);
-  }));
-  $("[data-setup-tasks-all]")?.addEventListener("click", () => {
-    s.formError = "";
-    s.form.taskIds = setupVersionTasks().map((task) => task.task_id);
-    renderSetup(s.sessionId);
-  });
-  $("[data-setup-tasks-none]")?.addEventListener("click", () => {
-    s.formError = "";
-    s.form.taskIds = [];
-    renderSetup(s.sessionId);
-  });
-  $$("input[name=setup-assistant]").forEach((input) => input.addEventListener("change", () => {
-    s.formError = "";
-    s.form.assistantHarness = input.value;
-    renderSetup(s.sessionId);
-  }));
-}
-
-function captureSetupStep(step) {
-  const s = state.setup;
-  const f = s.form;
-  if (step === 1) {
-    if ($("#setup-repo")) f.repoUrl = $("#setup-repo").value.trim();
-    if ($("#setup-commit")) f.commit = $("#setup-commit").value.trim();
-    if ($("#setup-subdir")) f.subdir = $("#setup-subdir").value.trim() || ".";
-    if ($("#setup-family")) f.benchmarkFamily = $("#setup-family").value;
-  } else if (step === 2) {
-    if ($("#setup-tasks-all") || $("#setup-tasks-none")) f.taskIds = $$("input[name=setup-task]:checked").map((box) => box.value);
-    f.scope = $("[data-setup-scope].active")?.dataset.setupScope || f.scope;
-    f.benchmarkIds = $$("input[name=setup-version]:checked").map((box) => box.value);
-  } else if (step === 3) {
-    if ($("#setup-provider")) f.provider = $("#setup-provider").value;
-    if ($("#setup-model-select")) f.modelRef = $("#setup-model-select").value;
-    if ($("#setup-model-input")) f.modelRef = $("#setup-model-input").value.trim();
-    if ($("#setup-base-url")) {
-      const next = $("#setup-base-url").value.trim();
-      if (setupUrlIdentity(next) !== setupUrlIdentity(f.baseUrl)) clearSetupCredentials();
-      f.baseUrl = next;
-    }
-    if ($("#setup-api-key")) {
-      const typed = $("#setup-api-key").value;
-      if (typed) f.apiKey = typed;
-    }
-    if ($("#setup-api-key-env")) f.apiKeyEnv = $("#setup-api-key-env").value.trim();
-    if ($("#setup-use-env")) f.useEnvKey = $("#setup-use-env").checked;
-  } else if (step === 5) {
-    if ($("#setup-trials")) f.trialsPerTask = Number($("#setup-trials").value || 1);
-    if ($("#setup-repeats")) f.verificationRepeats = Number($("#setup-repeats").value || 2);
-    if ($("#setup-max-usd")) f.maxUsd = $("#setup-max-usd").value === "" ? null : Number($("#setup-max-usd").value);
-    if ($("#setup-max-prompt")) f.maxPromptTokens = $("#setup-max-prompt").value === "" ? null : Number($("#setup-max-prompt").value);
-    if ($("#setup-max-completion")) f.maxCompletionTokens = $("#setup-max-completion").value === "" ? null : Number($("#setup-max-completion").value);
-    if ($("#setup-wall-clock")) f.maxWallClockS = $("#setup-wall-clock").value === "" ? null : Number($("#setup-wall-clock").value);
-    if ($("#setup-concurrency")) f.concurrency = $("#setup-concurrency").value === "" ? null : Number($("#setup-concurrency").value);
-  }
-  return true;
-}
-
-function validateSetupStep(step) {
-  const f = state.setup.form;
-  let error = "";
-  if (step === 1) {
-    if (!f.repoUrl) error = "Repository URL or local path is required.";
-    else if (f.repoUrl.startsWith("http://")) error = "Only https:// URLs are supported. Use https:// or a local path.";
-    else if (f.repoUrl.startsWith("git@")) error = "SSH repository URLs are not supported. Use https:// or a local path.";
-    else if (!/^(fixture:\/\/|https:\/\/|file:\/\/|\/|\.\/|\.\.\/|~\/)/.test(f.repoUrl)) error = "Use https://, fixture://, file://, or a local path beginning with /, ./, ../, or ~/.";
-    else if (f.repoUrl.startsWith("fixture://") && !f.repoUrl.slice("fixture://".length).trim()) error = "Name the fixture, for example fixture://demo-harness.";
-    else if ((f.subdir || "").startsWith("/") || (f.subdir || "").split("/").includes("..")) error = "Subdirectory must be relative and must not contain '..'.";
-  } else if (step === 2) {
-    if (!f.benchmarkIds.length) error = "Select at least one benchmark version.";
-    else if (f.scope === "subset" && !f.taskIds.length) error = "A subset run needs at least one selected task.";
-  } else if (step === 3) {
-    if (!f.provider) error = "Select a provider.";
-    else if (!f.modelRef) error = "A model id is required.";
-    else if (f.useEnvKey && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.apiKeyEnv || "")) error = "API key environment variable must be a valid name, for example OPENROUTER_API_KEY.";
-    else {
-      const provider = setupProvider();
-      const custom = f.modelMode === "custom" || !provider?.models?.length;
-      if (custom && !f.baseUrl && !provider?.base_url) error = `A base URL is required for provider ${f.provider}.`;
-      else if (custom && f.baseUrl && !/^(https?:\/\/|fake:\/\/)/.test(f.baseUrl)) error = "Base URL must start with http://, https://, or fake://.";
-    }
-  } else if (step === 5) {
-    if (!(Number(f.trialsPerTask) >= 1 && Number(f.trialsPerTask) <= 50)) error = "Trials per task must be between 1 and 50.";
-    else if (!(Number(f.verificationRepeats) >= 1 && Number(f.verificationRepeats) <= 10)) error = "Verifier repeats must be between 1 and 10.";
-    else if (f.maxUsd !== null && !(Number(f.maxUsd) >= 0)) error = "Budget must be zero or greater, or left blank.";
-    else if (f.maxUsd === 0 && (costStatusOf(selectedSetupModel()?.cost_status) !== "KNOWN_FREE" || f.assistantHarness !== "builtin")) error = "A zero-dollar budget requires a configured known-free model and built-in setup.";
-    else if ([f.maxPromptTokens, f.maxCompletionTokens].some((value) => value !== null && (!Number.isSafeInteger(value) || value < 1))) error = "Token caps must be positive whole numbers, or left blank.";
-    else if (f.maxWallClockS !== null && f.maxWallClockS !== undefined && !(Number(f.maxWallClockS) >= 1 && Number(f.maxWallClockS) <= 604800)) error = "Max wall clock must be between 1 and 604800 seconds.";
-    else if (f.concurrency !== null && f.concurrency !== undefined && !(Number(f.concurrency) >= 1 && Number(f.concurrency) <= 64)) error = "Max concurrency must be between 1 and 64, or left blank for the capacity recommendation.";
-  }
-  state.setup.formError = error;
-  return !error;
-}
-
-function setupPayload() {
-  const f = state.setup.form;
-  const provider = setupProvider();
-  const model = selectedSetupModel();
-  const needsOverrides = setupNeedsOverrides();
-  const baseUrl = f.baseUrl || provider?.base_url || "";
-  const body = {
-    repo_url: f.repoUrl,
-    commit: f.commit || "",
-    subdir: f.subdir || ".",
-    benchmark_version_ids: f.benchmarkIds,
-    scope: f.scope,
-    task_ids: f.scope === "subset" ? f.taskIds : [],
-    model_ref: f.modelRef,
-    assistant_harness: f.assistantHarness,
-    benchmark_family: f.benchmarkFamily || "terminal-bench",
-    trials_per_task: Number(f.trialsPerTask || 1),
-    verification_repeats: Number(f.verificationRepeats || 2),
-    max_usd: f.maxUsd === null || f.maxUsd === undefined || f.maxUsd === "" ? null : Number(f.maxUsd),
-    max_prompt_tokens: f.maxPromptTokens,
-    max_completion_tokens: f.maxCompletionTokens,
-    max_wall_clock_s: f.maxWallClockS === null || f.maxWallClockS === undefined || f.maxWallClockS === "" ? null : Number(f.maxWallClockS),
-    concurrency: f.concurrency === null || f.concurrency === undefined || f.concurrency === "" ? null : Number(f.concurrency),
-    auto_start: false,
-  };
-  if (needsOverrides) {
-    body.provider = f.provider;
-    if (baseUrl) body.base_url = baseUrl;
-    if (f.useEnvKey) {
-      body.api_key_env = f.apiKeyEnv;
-    } else if (f.apiKey) {
-      body.api_key = f.apiKey;
-    }
-  }
-  return body;
-}
-
-async function saveSetupEdit(gen, { startAfter = false } = {}) {
-  const s = state.setup;
-  if (!s.sessionId || s.starting || s.creating) return false;
-  if (!captureSetupStep(s.step) || !validateSetupStep(s.step)) {
-    renderSetup(s.sessionId);
-    return false;
-  }
-  s.formError = "";
-  s.startError = "";
-  s.errorFields = {};
-  let saved;
-  try {
-    saved = await api(`/setup/sessions/${encodeURIComponent(s.sessionId)}`, {
-      method: "PATCH",
-      body: { ...setupPayload(), actor: currentActor() },
-      idempotencyKey: uid(),
-    });
-  } catch (err) {
-    if (!isCurrent(gen)) return false;
-    s.starting = false;
-    s.formError = err.message || String(err);
-    s.errorFields = err.payload?.fields || {};
-    renderSetup(s.sessionId);
-    return false;
-  }
-  if (!isCurrent(gen)) return false;
-  s.session = saved;
-  s.sessionId = saved.session_id || s.sessionId;
-  s.editMode = false;
-  s.form.apiKey = "";
-  s.startError = saved.error?.detail || "";
-  s.errorFields = saved.error?.fields || {};
-  if (!startAfter) {
-    s.starting = false;
-    s.creating = false;
-    toast("Draft saved", "ok", 4000);
-    renderSetup(s.sessionId);
-    return true;
-  }
-  s.starting = true;
-  s.startedAt = Date.now();
-  s.creating = false;
-  renderSetup(s.sessionId);
-  await launchSetupSession(s.sessionId, gen, {
-    retry: saved.status === "failed" || saved.status === "cancelled",
-  });
-  return true;
-}
-
-async function startSetup(gen) {
-  const s = state.setup;
-  if (s.starting || s.creating) return;
-  if (!captureSetupStep(s.step) || !validateSetupStep(s.step)) {
-    renderSetup(s.sessionId);
-    return;
-  }
-  if (s.editMode && s.sessionId) {
-    await saveSetupEdit(gen, { startAfter: true });
-    return;
-  }
-  s.formError = "";
-  s.startError = "";
-  s.errorFields = {};
-  s.starting = true;
-  s.startedAt = Date.now();
-  if (!s.sessionId) {
-    s.creating = true;
-    renderSetup(s.sessionId);
-    let created;
-    try {
-      created = await api("/setup/sessions", { method: "POST", body: setupPayload(), idempotencyKey: uid() });
-    } catch (err) {
-      if (!isCurrent(gen)) return;
-      s.creating = false;
-      s.starting = false;
-      s.startError = err.message || String(err);
-      s.errorFields = err.payload?.fields || {};
-      renderSetup(s.sessionId);
-      return;
-    }
-    if (!isCurrent(gen)) {
-      s.creating = false;
-      s.starting = false;
-      s.session = created;
-      s.sessionId = created.session_id;
-      s.form.apiKey = "";
-      return;
-    }
-    s.session = created;
-    s.sessionId = created.session_id;
-    s.form.apiKey = "";
-    s.creating = false;
-    history.replaceState(null, "", `#/setup/${encodeURIComponent(created.session_id)}`);
-    renderSetup(s.sessionId);
-  }
-  await launchSetupSession(s.sessionId, gen);
-}
-
-async function launchSetupSession(sessionId, gen, options = {}) {
-  const s = state.setup;
-  const retry = Boolean(options.retry);
-  if (!s.starting) {
-    s.starting = true;
-    s.startedAt = Date.now();
-    s.startError = "";
-    s.errorFields = {};
-  }
-  beginSetupPolling(sessionId, gen);
-  try {
-    const action = retry ? ":retry" : ":start";
-    const started = await api(`/setup/sessions/${encodeURIComponent(sessionId)}${action}`, {
-      method: "POST",
-      body: { reason: retry ? "retry guided setup" : "guided setup", actor: currentActor() },
-      idempotencyKey: uid(),
-    });
-    if (!isCurrent(gen)) {
-      state.setup.session = started;
-      state.setup.starting = started.status === "starting";
-      return;
-    }
-    s.session = started;
-    s.sessionId = started.session_id || sessionId;
-    s.startError = started.error?.detail || "";
-    s.errorFields = started.error?.fields || {};
-    if (started.run_id) {
-      s.starting = false;
-      s.creating = false;
-      s.finished = true;
-      stopSetupPoll();
-      toast("Evaluation started", "ok", 5000);
-      navigate(`runs/${encodeURIComponent(started.run_id)}`);
-      return;
-    }
-    if (started.status === "failed" || started.status === "cancelled") {
-      s.starting = false;
-      s.creating = false;
-      stopSetupPoll();
-      renderSetup(sessionId);
-      return;
-    }
-    // 202: the durable job is queued/running. Polling owns the transition to
-    // a run (or a failure) from here; no long request is held open.
-    s.starting = true;
-    s.creating = false;
-    renderSetup(sessionId);
-  } catch (err) {
-    if (!isCurrent(gen)) return;
-    s.starting = false;
-    s.creating = false;
-    s.startError = err.message || String(err);
-    s.errorFields = err.payload?.fields || {};
-    try {
-      const fresh = await api(`/setup/sessions/${encodeURIComponent(sessionId)}`);
-      if (isCurrent(gen)) s.session = fresh;
-    } catch { /* keep the original error */ }
-    stopSetupPoll();
-    if (isCurrent(gen)) renderSetup(s.sessionId);
-  }
-}
-
-function stopSetupPoll() {
-  clearTimeout(state.setup.poll);
-  state.setup.poll = null;
-  state.setup.pollSession = "";
-}
-
-function beginSetupPolling(sessionId, gen) {
-  if (!sessionId) return;
-  if (state.setup.poll && state.setup.pollSession === sessionId) return;
-  stopSetupPoll();
-  state.setup.pollSession = sessionId;
-  const tick = async () => {
-    if (!isCurrent(gen) || state.route !== "setup") { stopSetupPoll(); return; }
-    try {
-      const session = await api(`/setup/sessions/${encodeURIComponent(sessionId)}`);
-      if (!isCurrent(gen) || state.route !== "setup") return;
-      const s = state.setup;
-      if (!s.sessionId || s.sessionId === sessionId) {
-        s.sessionId = sessionId;
-        s.session = session;
-        if (session.job?.started_at && !s.startedAt) s.startedAt = Number(session.job.started_at) * 1000;
-      }
-      if (session.run_id) {
-        s.starting = false;
-        s.creating = false;
-        s.finished = true;
-        stopSetupPoll();
-        toast("Evaluation started", "ok", 5000);
-        navigate(`runs/${encodeURIComponent(session.run_id)}`);
-        return;
-      }
-      if (session.status === "failed") {
-        s.starting = false;
-        s.creating = false;
-        s.startError = session.error?.detail || s.startError || "Setup failed.";
-        s.errorFields = session.error?.fields || s.errorFields || {};
-        stopSetupPoll();
-        if (state.route === "setup") renderSetup(sessionId);
-        return;
-      }
-      if (session.status === "cancelled") {
-        s.starting = false;
-        s.creating = false;
-        s.startError = session.error?.detail || "Setup was cancelled.";
-        s.errorFields = session.error?.fields || {};
-        stopSetupPoll();
-        if (state.route === "setup") renderSetup(sessionId);
-        return;
-      }
-      if (state.route === "setup") {
-        if (s.sessionId === sessionId && (s.starting || s.session?.status === "starting" || document.querySelector("[data-setup-starting]"))) {
-          renderSetup(sessionId);
-        } else if ($("#setup-panel")) {
-          renderSetup(sessionId);
-        }
-      }
-    } catch { /* keep the last honest state; the next poll retries */ }
-    if (isCurrent(gen) && state.route === "setup") state.setup.poll = setTimeout(tick, 1500);
-  };
-  state.setup.poll = setTimeout(tick, 500);
-}
-
+/* ---- a saved setup ----------------------------------------------- */
 async function renderSetupSession(sessionId, gen) {
-  const s = state.setup;
+  let s = state.setup;
   if (s.session?.session_id !== sessionId) {
-    s.resumeLoading = true;
-    s.resumeError = "";
     const app = pageHost(gen);
     if (app) app.innerHTML = `<div class="loading-line"><span class="spinner"></span> loading setup session</div>`;
     try {
@@ -3620,52 +3807,169 @@ async function renderSetupSession(sessionId, gen) {
       if (!isCurrent(gen) || state.route !== "setup") return;
       s.session = session;
       s.sessionId = sessionId;
-      s.starting = session.status === "starting";
+      s.form = setupFormFromSession(session);
+      s.spendTouched = true;
       s.startedAt = session.status === "starting" ? Date.now() : 0;
-      if (session.request) s.form = { ...s.form, ...session.request };
+      s.starting = session.status === "starting";
     } catch (err) {
       if (!isCurrent(gen) || state.route !== "setup") return;
-      s.resumeLoading = false;
       s.resumeError = err.message || String(err);
     }
-    s.resumeLoading = false;
   }
   const app = pageHost(gen);
   if (!app) return;
   if (s.resumeError) {
-    app.innerHTML = `<div class="empty"><div class="icon">!</div><h3>Setup session not found</h3><p>${esc(s.resumeError)}</p><a class="btn btn-primary" href="#/setup">Start a new evaluation</a><a class="btn" href="#/runs">Runs</a></div>`;
+    app.innerHTML = `<div class="empty"><h3>Setup session not found</h3><p>${esc(s.resumeError)}</p><a class="btn btn-primary" href="#/setup">Start a new evaluation</a><a class="btn" href="#/runs">Runs</a></div>`;
     return;
   }
   const session = s.session;
   if (!session) return;
-  if (session.status === "starting" || s.starting) {
-    app.innerHTML = setupSessionShell(session, setupStartingView());
+  // Reloading during the job, or before the first result, returns to progress.
+  const early = session.run_id && ["QUEUED", "RUNNING"].includes(session.run?.status) && !Number(session.progress?.trials_finished || 0);
+  if (session.status === "starting" || s.starting || early) {
+    if (early) s.watchRunId = session.run_id;
+    renderSetupProgress(gen);
     beginSetupPolling(sessionId, gen);
-    bindSetupCancel(sessionId);
     return;
   }
-  app.innerHTML = setupSessionShell(session, setupSessionBody(session));
-  $("[data-setup-resume-start]")?.addEventListener("click", async () => {
+  app.innerHTML = setupSessionView(session);
+  bindSetupSession(session, sessionId, gen);
+  if (s.focusTitle) {
+    s.focusTitle = false;
+    requestAnimationFrame(() => $("#setup-panel-title")?.focus());
+  }
+}
+
+function setupSessionFacts(session) {
+  const model = session.model || {};
+  const benchmarks = (session.benchmarks || []).map((b) => b.benchmark_name || b.benchmark_version_id).filter(Boolean);
+  const names = benchmarks.length ? benchmarks.join(", ") : `${session.benchmark_version_ids?.length || 0} selected`;
+  const tasks = session.selected_task_ids?.length || 0;
+  const row = (label, value) => `<div><dt>${label}</dt><dd>${value}</dd></div>`;
+  return `<dl class="facts">
+    ${row("Harness repository", `<span class="break">${esc(session.repo?.repo_url || "")}</span>`)}
+    ${row("Benchmarks", esc(`${names} · ${tasks} ${tasks === 1 ? "task" : "tasks"}`))}
+    ${row("API key", model.provider === "benchy-fake" ? "Not needed" : model.key_present ? "Saved" : "Not set")}
+    ${row("Model", `${esc(model.model_id || model.model_ref || "")}${costStatusOf(model.cost_status, model.price_known === true) === "UNKNOWN" ? ' <span class="muted">price unknown</span>' : ""}`)}
+    ${row("Spend limit", session.budget?.max_usd == null ? "No dollar limit, token limits only" : fmtMoney(session.budget.max_usd))}
+  </dl>`;
+}
+
+function setupSessionDetails(session) {
+  const job = session.job || {};
+  const progress = session.progress || {};
+  const concurrency = session.concurrency || {};
+  const row = (label, value) => `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`;
+  return `<details class="quiet-details"><summary>Details</summary>
+    <dl class="facts">
+      ${row("Session", session.session_id)}
+      ${row("Created", dateTime(session.created_at))}
+      ${row("Commit", session.repo?.resolved_commit || session.repo?.commit || "latest")}
+      ${row("Tasks", session.scope || "full")}
+      ${row("Trials", progress.trials_total ?? "?")}
+      ${row("Trials at once", `${concurrency.max_trials ?? "?"} · ${concurrency.source || "unknown"}${concurrency.immutable ? " · locked" : ""}`)}
+      ${row("Assistant", `${session.assistant_harness?.id || ""}${session.assistant_harness?.installed ? " · installed" : " · not installed"}`)}
+      ${job.job_id ? row("Setup job", `${job.status || ""} · ${job.phase || ""}${job.attempt ? ` · attempt ${Number(job.attempt)}/${Number(job.max_attempts || 1)}` : ""}`) : ""}
+    </dl>
+    ${concurrency.reason ? `<p class="hint">${esc(concurrency.reason)}</p>` : ""}
+    <p class="hint">The setup is stored by Benchy. Reloading this link re-reads it; starting twice links at most one run. Editing a draft or failed session updates this same id and writes an audit event. Setup inputs are frozen once a run exists.</p>
+  </details>`;
+}
+
+function setupSessionView(session) {
+  const s = state.setup;
+  const job = session.job || {};
+  const status = session.status || "draft";
+  const error = session.error || job.error || (s.startError ? { detail: s.startError, fields: s.errorFields } : null);
+  const gates = session.gates?.checks || [];
+  const failedGates = gates.filter((g) => g.status === "fail");
+  const heading = { draft: "Saved, not started", failed: "Setup stopped", cancelled: "Setup cancelled", started: "Run started" }[status] || human(status);
+  const canEdit = setupActionAllowed(session, "edit", ["draft", "failed"].includes(status) && !session.run_id);
+  const canRetry = setupActionAllowed(session, "retry", ["failed", "cancelled"].includes(status));
+  // One action in the alert bar: fix the answer the server named, else retry.
+  let alert = "";
+  if (status === "failed" || (error && status === "draft")) {
+    const fields = error?.fields || {};
+    const named = Object.keys(fields).some((key) => SETUP_SERVER_FIELDS[key] || key === "harness_status") || failedGates.length > 0;
+    const action = named && canEdit.allowed
+      ? '<button type="button" class="btn" data-setup-edit>Edit inputs</button>'
+      : canRetry.allowed ? '<button type="button" class="btn" data-setup-resume-start>Retry start</button>' : "";
+    alert = alertBar(named ? "Setup needs a change from you." : "Setup stopped. Try it again.", action);
+  }
+  return `<div class="progress-view">
+    <div class="page-head"><div><h1 id="setup-panel-title" tabindex="-1">${esc(heading)}</h1><p class="sub">Saved setup for ${esc(setupRepoName(session.repo?.repo_url))}</p></div><div class="flex gap-8 wrap center">${badge(status)}<a class="btn btn-ghost" href="#/runs">Runs</a></div></div>
+    ${error ? `<div class="notice danger" role="alert"><div><strong>What went wrong</strong><div class="mt-4">${esc(error.detail || "")}</div>${error.fields?.harness_status === "unsupported" ? '<div class="mt-4">Use a repository whose README gives a command that runs without a person, or <a class="link" href="#/onboard">check this harness by hand</a>.</div>' : ""}${Object.entries(error.fields || {}).filter(([key]) => SETUP_SERVER_FIELDS[key]).map(([key, value]) => `<div class="mt-4 muted">${esc(human(key))}: ${esc(String(value))}</div>`).join("")}${failedGates.map((g) => `<div class="mt-4">Check “${esc(human(g.id || g.gate_id))}” failed. ${esc(g.detail || "")}</div>`).join("")}</div></div>` : ""}
+    ${status === "failed" ? setupSteps(session, { failed: true }) : ""}
+    ${session.warnings?.length ? `<div class="notice warn mt-16"><div>${session.warnings.map(esc).join("<br/>")}</div></div>` : ""}
+    ${session.assistant_diagnostic?.fallback ? `<div class="notice warn mt-12" role="status"><div><strong>Setup assistant fell back to the scanner.</strong> ${esc({ invalid_output: "The assistant returned no usable setup proposal.", unavailable: "The assistant was unavailable.", timeout: "The assistant timed out." }[session.assistant_diagnostic.status] || "The proposal could not be used.")}</div></div>` : ""}
+    ${setupSessionFacts(session)}
+    ${setupSessionActions(session, Boolean(alert))}
+    ${setupSessionDetails(session)}
+    ${job.job_id ? setupLog(session) : ""}
+    ${alert}
+  </div>`;
+}
+
+function setupActionAllowed(session, name, fallback) {
+  const entry = session?.actions?.[name];
+  if (entry && typeof entry.allowed === "boolean") return entry;
+  return { allowed: Boolean(fallback), reason: fallback ? "" : "This action is not available for the current session state." };
+}
+
+function setupSessionActions(session, alerted = false) {
+  const primary = alerted ? "btn" : "btn btn-primary";
+  const status = session?.status || "draft";
+  const canStart = setupActionAllowed(session, "start", !session?.run_id && ["draft", "failed", "cancelled"].includes(status));
+  const canRetry = setupActionAllowed(session, "retry", ["failed", "cancelled"].includes(status));
+  const canEdit = setupActionAllowed(session, "edit", ["draft", "failed"].includes(status) && !session?.run_id);
+  const canDelete = setupActionAllowed(session, "delete", ["draft", "failed"].includes(status) && !session?.run_id);
+  const canDuplicate = setupActionAllowed(session, "duplicate", true);
+  const startLabel = status === "failed" || status === "cancelled" ? "Retry start" : "Start evaluation";
+  const disabled = (entry) => entry.allowed ? "" : `disabled title="${esc(entry.reason)}"`;
+  const reasons = [
+    ["Edit", canEdit],
+    ["Delete", canDelete],
+    ["Retry", canRetry],
+    ["Start", canStart],
+  ].filter(([label, entry]) => !entry.allowed && !(label === "Retry" && status === "draft") && !(label === "Start" && session?.run_id))
+    .map(([label, entry]) => `<div><strong>${label} unavailable:</strong> ${esc(entry.reason)}</div>`);
+  return `<div class="flex gap-8 wrap mt-20">
+    ${session?.run_id ? `<a class="btn btn-primary" href="#/runs/${encodeURIComponent(session.run_id)}">Open run</a>` : ""}
+    ${canRetry.allowed ? `<button type="button" class="${primary}" data-setup-resume-start>Retry start</button>` : canStart.allowed ? `<button type="button" class="${primary}" data-setup-resume-start>${startLabel}</button>` : ""}
+    <button type="button" class="btn" data-setup-edit ${disabled(canEdit)}>Edit inputs</button>
+    <button type="button" class="btn" data-setup-duplicate ${disabled(canDuplicate)}>Duplicate</button>
+    <button type="button" class="btn btn-ghost" data-setup-delete ${disabled(canDelete)}>Delete session</button>
+    <a class="btn btn-ghost" href="#/setup" data-setup-new>New evaluation</a>
+  </div>
+  ${reasons.length ? `<div class="muted small mt-12" data-setup-action-reasons>${reasons.join("")}</div>` : ""}`;
+}
+
+function bindSetupSession(session, sessionId, gen) {
+  const s = state.setup;
+  $$("[data-setup-open]").forEach((node) => node.addEventListener("toggle", () => { s.open[node.dataset.setupOpen] = node.open; }));
+  $$("[data-setup-resume-start]").forEach((button) => button.addEventListener("click", async () => {
     s.starting = true;
     s.startedAt = Date.now();
     s.startError = "";
-    renderSetup(sessionId);
-    await launchSetupSession(sessionId, state.generation, {
+    s.focusTitle = true;
+    renderSetupProgress(gen);
+    await launchSetupSession(sessionId, gen, {
       retry: session.status === "failed" || session.status === "cancelled",
     });
-  });
-  $("[data-setup-edit]")?.addEventListener("click", (event) => {
-    if (event.currentTarget.disabled) return;
+  }));
+  $$("[data-setup-edit]").forEach((button) => button.addEventListener("click", () => {
+    if (button.disabled) return;
     s.form = setupFormFromSession(session);
     s.editMode = true;
-    s.step = 1;
-    s.formError = "";
+    s.spendTouched = true;
+    s.benchmarksTouched = true;
     s.startError = "";
     s.errorFields = {};
     s.starting = false;
-    s.focusStep = true;
+    applyServerFields(session.error?.detail, session.error?.fields);
+    s.focusTitle = true;
     renderSetup(sessionId);
-  });
+  }));
   $("[data-setup-duplicate]")?.addEventListener("click", async (event) => {
     const button = event.currentTarget;
     if (button.disabled) return;
@@ -3681,6 +3985,7 @@ async function renderSetupSession(sessionId, gen) {
       s.editMode = false;
       s.form = setupFormFromSession(copy);
       s.starting = false;
+      s.focusTitle = true;
       history.replaceState(null, "", `#/setup/${encodeURIComponent(copy.session_id)}`);
       toast(`Duplicated to ${copy.session_id}`, "ok", 5000);
       renderSetup(copy.session_id);
@@ -3708,8 +4013,7 @@ async function renderSetupSession(sessionId, gen) {
       s.sessionId = "";
       s.editMode = false;
       toast(result?.already_deleted ? "Setup session was already deleted" : "Setup session deleted", "ok", 5000);
-      if (location.hash && location.hash !== "#/setup") navigate("setup");
-      else { resetSetupState(); renderSetup(); }
+      navigate("setup");
     } catch (err) {
       button.disabled = false;
       toast(err.message || String(err), "error", 7000);
@@ -3720,83 +4024,6 @@ async function renderSetupSession(sessionId, gen) {
     resetSetupState();
     navigate("setup");
   });
-}
-
-function setupSessionShell(session, body) {
-  const progress = session.progress || {};
-  return `<div class="page-head"><div><div class="eyebrow">Saved setup</div><h1>${esc(session.session_id)}</h1><div class="sub">${esc(session.repo?.repo_url || "")} · ${esc(session.scope || "full")} · ${dateTime(session.created_at)}</div></div><div class="flex gap-8 wrap">${badge(session.status)}<a class="btn" href="#/runs">Runs</a></div></div>
-  <div class="confidence mb-16"><span class="small">${Number(progress.percent || 0)}%</span><div class="bar"><i style="width:${Number(progress.percent || 0)}%"></i></div><span class="small">${esc(progress.message || "")}</span></div>
-  ${body}`;
-}
-
-function setupSessionBody(session) {
-  const progress = session.progress || {};
-  const job = session.job || {};
-  const model = session.model || {};
-  const benchmarks = session.benchmarks || [];
-  const error = session.error || job.error;
-  const gates = session.gates?.checks || [];
-  return `<div class="setup-layout">
-    <div class="setup-main">
-      <div class="card">
-        <div class="flex between center wrap gap-8"><div><div class="kicker">Status</div><div class="card-title">${esc(human(session.status))}</div></div>${session.run_id ? `<a class="btn btn-primary btn-small" href="#/runs/${encodeURIComponent(session.run_id)}">Open run →</a>` : ""}</div>
-        <div class="small mt-12">
-          <div class="flex between gap-8"><span class="muted">repo</span><span class="mono tiny truncate">${esc(session.repo?.repo_url || "")}</span></div>
-          <div class="flex between gap-8 mt-4"><span class="muted">commit</span><span class="mono tiny">${esc(session.repo?.resolved_commit || session.repo?.commit || "HEAD")}</span></div>
-          <div class="flex between gap-8 mt-4"><span class="muted">benchmarks</span><span class="mono">${benchmarks.length || session.benchmark_version_ids?.length || 0}</span></div>
-          <div class="flex between gap-8 mt-4"><span class="muted">selected tasks</span><span class="mono">${session.selected_task_ids?.length || 0}</span></div>
-          <div class="flex between gap-8 mt-4"><span class="muted">trials</span><span class="mono">${progress.trials_total ?? "?"}</span></div>
-          <div class="flex between gap-8 mt-4"><span class="muted">concurrency</span><span class="mono">${fmtNum(session.concurrency?.max_trials ?? "?")} · ${esc(session.concurrency?.source || "unknown")}${session.concurrency?.immutable ? " · locked" : ""}</span></div>
-          ${session.concurrency?.reason ? `<div class="muted tiny mt-4">${esc(session.concurrency.reason)}</div>` : ""}
-          <div class="flex between gap-8 mt-4"><span class="muted">model</span><span class="mono tiny">${esc(model.model_id || model.model_ref || "")} · ${esc(model.provider || "")}</span></div>
-          <div class="flex between gap-8 mt-4"><span class="muted">key</span><span class="mono">${model.key_present ? "configured" : "not configured"}</span></div>
-          <div class="flex between gap-8 mt-4"><span class="muted">assistant</span><span class="mono tiny">${esc(session.assistant_harness?.id || "")}${session.assistant_harness?.installed ? " · installed" : " · not installed"}</span></div>
-          ${job.job_id ? `<div class="flex between gap-8 mt-4"><span class="muted">setup job</span><span class="mono tiny">${esc(job.status || "")} · ${esc(job.phase || "")}${job.attempt ? ` · attempt ${Number(job.attempt)}/${Number(job.max_attempts || 1)}` : ""}</span></div>` : ""}
-          ${job.cancel_requested ? `<div class="flex between gap-8 mt-4"><span class="muted">cancel</span><span class="small">requested — stops at the next phase boundary</span></div>` : ""}
-        </div>
-        ${session.warnings?.length ? `<div class="notice warn mt-12"><div>${session.warnings.map(esc).join("<br/>")}</div></div>` : ""}
-        ${session.assistant_diagnostic?.fallback ? `<div class="notice warn mt-12" role="status"><div><strong>Setup assistant fell back to the scanner.</strong> ${esc({invalid_output: "The assistant returned no usable setup proposal.", unavailable: "The assistant was unavailable.", timeout: "The assistant timed out."}[session.assistant_diagnostic.status] || "The proposal could not be used.")}</div></div>` : ""}
-        ${error ? `<div class="notice danger mt-12" role="alert"><div><strong>${esc(error.title || "Setup failed")}</strong><div class="mt-4">${esc(error.detail || "")}</div>${Object.entries(error.fields || {}).map(([key, value]) => `<div class="flex between gap-8 mt-4"><span class="mono tiny">${esc(key)}</span><span class="small">${esc(String(value))}</span></div>`).join("")}</div></div>` : ""}
-        ${gates.length ? `<div class="kicker mt-16">Onboarding gates</div><div class="gate-list mt-8">${gates.map((g) => `<div class="gate-row"><span class="gate-dot ${esc(g.status)}">${g.status === "pass" ? "✓" : g.status === "fail" ? "×" : "·"}</span><div><div class="gate-name">${esc(g.id || g.gate_id)}</div><div class="gate-detail">${esc(g.detail || "")}</div></div></div>`).join("")}</div>` : ""}
-        ${setupSessionActions(session)}
-      </div>
-    </div>
-    <aside class="setup-aside"><div class="card"><div class="kicker">Durable session</div><div class="muted small mt-8">The setup session and its job are stored by the API. Reloading this link re-reads the same phase; starting it twice links at most one run. Editing a draft or failed session updates this same id and writes an audit event.</div><div class="notice info mt-12"><div>${session.status === "failed" ? "A failed session can be retried with its saved inputs, edited in place, duplicated, or deleted. Deletion is confirmed and cascades its jobs and session-owned secret reference." : session.status === "cancelled" ? "This setup was cancelled before a run existed. Retry uses the saved inputs; cancelled sessions are kept as history and are not deletable." : session.status === "draft" ? "This draft is validated and saved. It can be edited without a new session id, duplicated, started, or deleted." : session.status === "starting" ? "The setup job runs in the worker independently of this page; closing or reloading it does not cancel the job. Cancel is cooperative at the next phase boundary." : "The run continues in the worker independently of this page. Setup inputs are frozen once a run exists; duplicate the session to change them."}</div></div></aside>
-  </div>`;
-}
-
-function setupActionAllowed(session, name, fallback) {
-  const entry = session?.actions?.[name];
-  if (entry && typeof entry.allowed === "boolean") return entry;
-  return { allowed: Boolean(fallback), reason: fallback ? "" : "This action is not available for the current session state." };
-}
-
-function setupSessionActions(session) {
-  const status = session?.status || "draft";
-  const canStart = setupActionAllowed(session, "start", !session?.run_id && ["draft", "failed", "cancelled"].includes(status));
-  const canRetry = setupActionAllowed(session, "retry", ["failed", "cancelled"].includes(status));
-  const canEdit = setupActionAllowed(session, "edit", ["draft", "failed"].includes(status) && !session?.run_id);
-  const canDelete = setupActionAllowed(session, "delete", ["draft", "failed"].includes(status) && !session?.run_id);
-  const canDuplicate = setupActionAllowed(session, "duplicate", true);
-  const startLabel = status === "failed" || status === "cancelled" ? "Retry start" : "Start evaluation";
-  const disabled = (entry) => entry.allowed ? "" : `disabled title="${esc(entry.reason)}"`;
-  const reasons = [
-    ["Edit", canEdit],
-    ["Delete", canDelete],
-    ["Retry", canRetry],
-    ["Start", canStart],
-  ].filter(([, entry]) => !entry.allowed).map(([label, entry]) => `<div><strong>${label} unavailable:</strong> ${esc(entry.reason)}</div>`);
-  return `<div class="wizard-actions mt-20">
-    ${canStart.allowed && !canRetry.allowed ? `<button type="button" class="btn btn-primary" data-setup-resume-start>${startLabel} →</button>` : ""}
-    ${canRetry.allowed ? `<button type="button" class="btn btn-primary" data-setup-resume-start>Retry start →</button>` : ""}
-    ${!canStart.allowed && !canRetry.allowed ? `<button type="button" class="btn btn-primary" data-setup-resume-start disabled title="${esc(canStart.reason || canRetry.reason)}">${startLabel} →</button>` : ""}
-    <button type="button" class="btn" data-setup-edit ${disabled(canEdit)}>Edit inputs</button>
-    <button type="button" class="btn" data-setup-duplicate ${disabled(canDuplicate)}>Duplicate</button>
-    <button type="button" class="btn btn-ghost" data-setup-delete ${disabled(canDelete)}>Delete session</button>
-    ${session?.run_id ? `<a class="btn btn-primary" href="#/runs/${encodeURIComponent(session.run_id)}">Open run →</a>` : ""}
-    <a class="btn" href="#/setup" data-setup-new>New evaluation</a>
-  </div>
-  ${reasons.length ? `<div class="notice info mt-12 muted small" data-setup-action-reasons>${reasons.join("")}</div>` : ""}`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -3857,79 +4084,61 @@ async function renderHandoff() {
   if (running) {
     // Do not re-render the form while polling: it would discard edits. Show a
     // read-only progress view until the handoff finishes.
-    app.innerHTML = `
-      <div class="page-head"><div><h1>Evaluation running</h1><div class="sub">The run continues in the worker if you leave this page. Progress is polled from the run API.</div></div></div>
-      <div class="panel panel-body" style="max-width:760px;margin:0 auto">
-        <div class="flex between center wrap gap-8"><div><div class="kicker">${esc(h.stage || "working")}</div><div class="card-title">${esc(result?.harness?.name || h.repoUrl || "repository")}</div></div>${run ? badge(run.status) : '<span class="spinner"></span>'}</div>
-        ${run ? `<div class="stat-value mono mt-16">${progress.done}<span class="faint">/${progress.total || "?"}</span></div><div class="stat-label">${progress.pct}% finished · ${esc(human(run.status))}</div><div class="confidence mt-8"><div class="bar"><i style="width:${progress.pct}%"></i></div></div>` : `<div class="loading-line mt-16"><span class="spinner"></span> cloning the exact commit and running the nine onboarding gates</div>`}
-        <div class="flex gap-8 mt-16 wrap">${run ? `<a class="btn btn-small btn-primary" href="#/runs/${encodeURIComponent(run.run_id)}">Open run</a>` : ""}<a class="btn btn-small" href="#/">Overview</a></div>
-        ${h.error ? `<div class="notice danger mt-12"><div>${esc(h.error)}</div></div>` : ""}
-      </div>`;
+    app.innerHTML = `<div class="progress-view">
+      <div class="page-head"><div><h1>Evaluation running</h1><p class="sub">You can leave this page; the run continues in the worker.</p></div></div>
+      <div class="now" role="status"><span class="spinner" aria-hidden="true"></span><div class="grow"><strong>${run ? `${progress.done} of ${progress.total || "?"} trials finished` : "Cloning and checking the harness"}</strong><span>${esc(result?.harness?.name || h.repoUrl || "repository")} · ${esc(h.stage || "working")}</span></div>${run ? badge(run.status) : ""}</div>
+      ${run ? `<div class="confidence mt-16"><div class="bar"><i style="width:${progress.pct}%"></i></div><span class="small">${progress.pct}%</span></div>` : ""}
+      <div class="flex gap-8 mt-24 wrap">${run ? `<a class="btn btn-primary" href="#/runs/${encodeURIComponent(run.run_id)}">Open run</a>` : ""}<a class="btn btn-ghost" href="#/">Overview</a></div>
+      ${h.error ? `<div class="notice danger mt-12" role="alert"><div>${esc(h.error)}</div></div>` : ""}
+    </div>`;
     if (run?.run_id && !handoffDone(run) && !h.poll) pollHandoff(run.run_id, gen);
     return;
   }
 
-  app.innerHTML = `
+  const modelList = state.models.map((m) => `<label class="check"><input type="checkbox" name="handoff-model" value="${esc(m.ref)}" ${selectedModels.has(m.ref) ? "checked" : ""} /><span class="grow"><span class="name">${esc(m.model_label || m.model_id)}</span><span class="meta">${esc(m.model_id)} · ${costStatusLabel(m.cost_status ?? (m.price_known ? "KNOWN" : "UNKNOWN"))}</span></span></label>`).join("");
+  const outcome = result ? `<section aria-labelledby="handoff-result-title">
+      <div class="now"><div class="grow"><strong id="handoff-result-title">${esc(result.harness?.name || "harness")}</strong><span>Score ${run?.totals?.passed ?? 0}/${run?.totals?.scored ?? 0} scored · ${run?.totals?.excluded ?? 0} excluded</span></div>${badge(run?.status || "unknown")}</div>
+      <dl class="facts">
+        <div><dt>Run</dt><dd><a class="link mono" href="#/runs/${encodeURIComponent(run?.run_id || "")}">${esc(run?.run_id || "—")}</a></dd></div>
+        <div><dt>Manifest</dt><dd class="mono">${esc(result.harness?.manifest_id || "")} · ${esc(result.harness?.status || "")}</dd></div>
+        <div><dt>Cost</dt><dd>${fmtCost(run?.totals?.cost_usd, run?.totals?.cost_status, !(run?.totals?.unknown_price_calls))}</dd></div>
+        <div><dt>Planned trials</dt><dd>${result.plan?.trials ?? "—"}</dd></div>
+        <div><dt>Repair</dt><dd>${h.repair ? `${h.repair.executed?.length || 0} executed, ${h.repair.escalated?.length || 0} escalated` : h.autoRepair ? "Not run yet" : "Off. Use Repair on the run page."}</dd></div>
+        <div><dt>Evidence</dt><dd>${h.verification ? (h.verification.ok ? `Verified ${h.verification.artifacts_checked} artifacts` : `Verification failed: ${esc((h.verification.errors || []).join("; "))}`) : h.autoVerify ? "Not verified yet" : "Automatic verification is off"}</dd></div>
+      </dl>
+      ${result.plan?.warnings?.length ? `<div class="notice warn mt-12"><div>${result.plan.warnings.map(esc).join("<br/>")}</div></div>` : ""}
+      <div class="flex gap-8 mt-16 wrap"><a class="btn btn-primary" href="#/runs/${encodeURIComponent(run?.run_id || "")}">Open run</a><a class="btn" href="#/runs/${encodeURIComponent(run?.run_id || "")}/checkpoints">Checkpoints</a><a class="btn" href="#/runs/${encodeURIComponent(run?.run_id || "")}/report">Report</a><button type="button" class="btn btn-ghost" id="handoff-reset">Run another</button></div>
+    </section>` : "";
+
+  app.innerHTML = `<div class="progress-view">
     <div class="page-head">
-      <div><h1>Evaluate a repository</h1><p class="sub">One request runs onboarding, planning and the trials.</p></div>
-      <a class="btn" href="#/onboard">Manual onboarding</a>
+      <div><h1>API handoff</h1><p class="sub">One request does the whole evaluation, with one or several models. For a single model, <a class="link" href="#/setup">New evaluation</a> is simpler.</p></div>
     </div>
-
-    <div class="split">
-      <div>
-        <div class="card">
-          <div class="kicker">Repository</div>
-          <div class="field mt-8"><label for="handoff-repo">Repository URL</label><input id="handoff-repo" type="text" placeholder="https://github.com/org/harness" value="${esc(h.repoUrl || "")}" /><div class="hint">Fixture: <button class="link" style="background:none;border:0;padding:0" id="handoff-fixture">use the demo harness</button> · no network required.</div></div>
-          <div class="form-row"><div class="field"><label for="handoff-commit">Commit / branch</label><input id="handoff-commit" type="text" placeholder="empty for HEAD" value="${esc(h.commit || "")}" /></div><div class="field"><label for="handoff-subdir">Subdirectory</label><input id="handoff-subdir" type="text" value="${esc(h.subdir || ".")}" /></div></div>
-          <div class="field"><label for="handoff-family">Benchmark family hint</label><select id="handoff-family">${[["terminal-bench", "Terminal-Bench"], ["swe-bench", "SWE-bench"], ["custom", "Custom suite"]].map(([value, label]) => `<option value="${value}" ${h.family === value ? "selected" : ""}>${label}</option>`).join("")}</select><div class="hint">A hint for onboarding; the gates decide what the manifest can run.</div></div>
-        </div>
-
-        <div class="card mt-16">
-          <div class="kicker">Benchmark and tasks</div>
-          <div class="field mt-8"><label for="handoff-benchmark">Benchmark version</label><select id="handoff-benchmark">${h.versions.map((v) => `<option value="${esc(v.benchmark_version_id)}" ${v.benchmark_version_id === (version?.benchmark_version_id || "") ? "selected" : ""}>${esc(v.benchmark.name)} @${esc(v.version)} · ${v.verifier_mode} · ${v.task_count} tasks</option>`).join("")}</select></div>
-          <div class="flex between center mt-12"><div class="kicker">Task subset</div><button class="btn btn-small" id="handoff-select-all">Select all</button></div>
-          <div id="handoff-task-list" class="mt-8" style="max-height:220px;overflow:auto">${tasks.map((t) => `<label class="check mb-6"><input type="checkbox" name="handoff-task" value="${esc(t.task_id)}" ${selectedTasks.has(t.task_id) ? "checked" : ""} /><span><span class="name">${esc(t.task_id)}</span><span class="meta">${esc(t.verifier_mode)} · ${esc(t.metadata?.difficulty || "")}</span></span></label>`).join("") || '<div class="muted small">Select a benchmark version to load its tasks.</div>'}</div>
-        </div>
-
-        <div class="card mt-16">
-          <div class="kicker">Model arms</div>
-          ${state.models.map((m) => `<label class="check mb-6"><input type="checkbox" name="handoff-model" value="${esc(m.ref)}" ${selectedModels.has(m.ref) ? "checked" : ""} /><span class="grow"><span class="name">${esc(m.model_label || m.model_id)}</span><span class="meta">${esc(m.model_id)} · ${costStatusLabel(m.cost_status ?? (m.price_known ? "KNOWN" : "UNKNOWN"))}</span></span></label>`).join("")}
-        </div>
-
-        <div class="card mt-16">
-          <div class="kicker">Controls</div>
-          <div class="form-row-3 mt-8">
-            <div class="field"><label for="handoff-trials">Trials per task</label><input id="handoff-trials" type="number" min="1" value="${Number(h.trials || 1)}" /></div>
-            <div class="field"><label for="handoff-repeats">Verifier repeats</label><input id="handoff-repeats" type="number" min="1" value="${Number(h.repeats || 2)}" /></div>
-            <div class="field"><label for="handoff-timeout">Timeout (s)</label><input id="handoff-timeout" type="number" min="30" value="${Number(h.timeout || 600)}" /></div>
-          </div>
-          <label class="check mt-8"><input type="checkbox" id="handoff-auto-repair" ${h.autoRepair ? "checked" : ""} /><span><span class="name">Run guardian repair when the run finishes</span><span class="meta">Executes proposed/approved bounded repair actions. Recipe patches remain review-only.</span></span></label>
-          <label class="check mt-6"><input type="checkbox" id="handoff-auto-verify" ${h.autoVerify ? "checked" : ""} /><span><span class="name">Verify the evidence bundle</span><span class="meta">Recomputes the manifest digest and every artifact hash through the API.</span></span></label>
-          <button class="btn btn-primary btn-wide mt-16" id="handoff-submit" ${running ? "disabled" : ""}>${running ? '<span class="spinner"></span> handoff running' : "Evaluate repository"}</button>
-          ${h.error ? `<div class="notice danger mt-12"><div>${esc(h.error)}</div></div>` : ""}
-        </div>
+    ${outcome}
+    <div class="field"><label for="handoff-repo">Harness repository</label><input id="handoff-repo" type="text" autocomplete="off" spellcheck="false" placeholder="https://github.com/org/harness" value="${esc(h.repoUrl || "")}" /><div class="hint">An https address or a folder on this computer. <button type="button" class="link link-button" id="handoff-fixture">Use the demo harness</button>, no network needed.</div></div>
+    <div class="field"><label for="handoff-benchmark">Benchmark</label><select id="handoff-benchmark">${h.versions.map((v) => `<option value="${esc(v.benchmark_version_id)}" ${v.benchmark_version_id === (version?.benchmark_version_id || "") ? "selected" : ""}>${esc(v.benchmark.name)} @${esc(v.version)} · ${esc(v.task_count)} tasks</option>`).join("")}</select></div>
+    <details class="quiet-details mb-16"><summary>Choose individual tasks</summary>
+      <button type="button" class="btn btn-small mt-8" id="handoff-select-all">Select all</button>
+      <div id="handoff-task-list" class="task-scroll mt-8">${tasks.map((t) => `<label class="check"><input type="checkbox" name="handoff-task" value="${esc(t.task_id)}" ${selectedTasks.has(t.task_id) ? "checked" : ""} /><span class="grow"><span class="name">${esc(t.task_id)}</span><span class="meta">${esc(t.verifier_mode)}</span></span></label>`).join("") || '<div class="muted small">Choose a benchmark to load its tasks.</div>'}</div>
+    </details>
+    <fieldset class="spend"><legend>Models (keys are the ones saved on each endpoint)</legend>${modelList}</fieldset>
+    <details class="quiet-details mb-16"><summary>Advanced</summary>
+      <div class="form-row-3 mt-12"><div class="field"><label for="handoff-commit">Commit or branch</label><input id="handoff-commit" type="text" placeholder="latest" value="${esc(h.commit || "")}" /></div><div class="field"><label for="handoff-subdir">Subdirectory</label><input id="handoff-subdir" type="text" value="${esc(h.subdir || ".")}" /></div>
+      <div class="field"><label for="handoff-family">Benchmark family hint</label><select id="handoff-family">${SETUP_FAMILIES.map(([value, label]) => `<option value="${value}" ${h.family === value ? "selected" : ""}>${label}</option>`).join("")}</select></div></div>
+      <div class="form-row-3">
+        <div class="field"><label for="handoff-trials">Trials per task</label><input id="handoff-trials" type="number" min="1" value="${Number(h.trials || 1)}" /></div>
+        <div class="field"><label for="handoff-repeats">Verifier repeats</label><input id="handoff-repeats" type="number" min="1" value="${Number(h.repeats || 2)}" /></div>
+        <div class="field"><label for="handoff-timeout">Timeout (seconds)</label><input id="handoff-timeout" type="number" min="30" value="${Number(h.timeout || 600)}" /></div>
       </div>
-
-      <div>
-        ${result ? `<div class="card">
-          <div class="flex between center"><div><div class="kicker">Handoff result</div><div class="card-title">${esc(result.harness?.name || "harness")}</div><div class="card-sub mono tiny">${esc(result.harness?.manifest_id || "")} · ${esc(result.harness?.status || "")}</div></div>${badge(run?.status || "unknown")}</div>
-          <div class="small mt-12">
-            <div class="flex between gap-8"><span class="muted">run</span><a class="link mono tiny" href="#/runs/${encodeURIComponent(run?.run_id || "")}">${esc(run?.run_id || "—")}</a></div>
-            <div class="flex between mt-4"><span class="muted">score</span><span class="mono">${run?.totals?.passed ?? 0}/${run?.totals?.scored ?? 0} scored · ${run?.totals?.excluded ?? 0} excluded</span></div>
-            <div class="flex between mt-4"><span class="muted">cost</span><span class="mono">${fmtCost(run?.totals?.cost_usd, run?.totals?.cost_status, !(run?.totals?.unknown_price_calls))}</span></div>
-            <div class="flex between mt-4"><span class="muted">plan</span><span class="mono">${result.plan?.trials ?? "—"} trials</span></div>
-          </div>
-          ${result.plan?.warnings?.length ? `<div class="notice warn mt-12"><div>${result.plan.warnings.map(esc).join("<br/>")}</div></div>` : ""}
-          <div class="kicker mt-16">Repair</div>
-          ${h.repair ? `<div class="small mt-8"><div class="flex between"><span class="muted">executed</span><span class="mono">${h.repair.executed?.length || 0}</span></div><div class="flex between mt-4"><span class="muted">escalated</span><span class="mono">${h.repair.escalated?.length || 0}</span></div></div>` : `<div class="muted small mt-8">${h.autoRepair ? "Repair has not run yet." : "Automatic repair is off. Use the Repair action on the run page."}</div>`}
-          <div class="kicker mt-16">Evidence</div>
-          ${h.verification ? `<div class="notice ${h.verification.ok ? "ok" : "danger"} mt-8"><div>${h.verification.ok ? `Verified ${h.verification.artifacts_checked} artifacts.` : `Verification failed: ${esc((h.verification.errors || []).join("; "))}`}</div></div>` : `<div class="muted small mt-8">${h.autoVerify ? "Verification has not run yet." : "Automatic verification is off."}</div>`}
-          <div class="flex gap-8 mt-16 wrap"><a class="btn btn-small btn-primary" href="#/runs/${encodeURIComponent(run?.run_id || "")}">Open run</a><a class="btn btn-small" href="#/runs/${encodeURIComponent(run?.run_id || "")}/checkpoints">Checkpoints</a><a class="btn btn-small" href="#/runs/${encodeURIComponent(run?.run_id || "")}/report">Report</a><button class="btn btn-small" id="handoff-reset">Run another</button></div>
-        </div>` : `<div class="card"><div class="kicker">What the handoff does</div><ol class="muted small" style="padding-left:18px;line-height:1.9"><li>Resolve and clone the exact commit.</li><li>Scan, propose, and run nine deterministic gates.</li><li>Freeze the manifest when gates pass.</li><li>Create → plan → start an immutable run.</li><li>Poll progress, then optionally repair and verify.</li></ol><div class="notice info mt-12"><div>This is the same pipeline as <code class="code">benchy handoff evaluate</code>. Nothing is fabricated: the run id and evidence links come from the API.</div></div></div>`}
-
-        <div class="card mt-16"><div class="kicker">Other v2 surfaces</div><div class="muted small mt-8"><a class="link" href="#/runs">Runs</a> · checkpoints and repair are in each run's Checkpoints tab and Repair action.<br/><a class="link" href="#/agents">Agents</a> · onboarding agent traces and proposal approve/reject.</div></div>
-      </div>
-    </div>`;
+      <label class="check"><input type="checkbox" id="handoff-auto-repair" ${h.autoRepair ? "checked" : ""} /><span><span class="name">Repair when the run finishes</span><span class="meta">Only bounded, approved repair actions. Recipe patches stay review-only.</span></span></label>
+      <label class="check"><input type="checkbox" id="handoff-auto-verify" ${h.autoVerify ? "checked" : ""} /><span><span class="name">Verify the evidence bundle</span><span class="meta">Recomputes the manifest digest and every file hash.</span></span></label>
+    </details>
+    ${h.error ? `<div class="notice danger mb-12" role="alert"><div>${esc(h.error)}</div></div>` : ""}
+    <button type="button" class="btn btn-primary btn-wide btn-start" id="handoff-submit">Evaluate repository</button>
+    <details class="quiet-details mt-16"><summary>What happens, and the command line</summary>
+      <p class="hint mt-8">Benchy resolves the exact commit, runs nine checks, freezes the manifest, plans and starts the run, then optionally repairs and verifies. The same pipeline is <code class="code">benchy handoff evaluate</code>. Checkpoints and repair are on each run; proposals from the onboarding agent are under <a class="link" href="#/agents">Agents</a>.</p>
+    </details>
+  </div>`;
 
   $("#handoff-fixture")?.addEventListener("click", () => { const el = $("#handoff-repo"); if (el) el.value = "fixture://demo-harness"; });
   $("#handoff-select-all")?.addEventListener("click", () => $$("input[name=handoff-task]").forEach((c) => (c.checked = true)));
@@ -4160,7 +4369,7 @@ async function buildPlan() {
     const card = $("#plan-card");
     if (!card) return;
     card.innerHTML = `<div class="kicker">Plan</div><div class="card-title mt-8">${plan.trials} trials · ${plan.arms} arm(s)</div>
-      <div class="small mt-12"><div class="flex between"><span class="muted">tasks</span><span class="mono">${plan.resolved_tasks.length}</span></div><div class="flex between mt-4"><span class="muted">estimated cost</span><span class="mono">${plan.estimated_cost_usd == null ? "unknown" : fmtCost(plan.estimated_cost_usd, plan.cost_status, true)}</span></div><div class="flex between mt-4"><span class="muted">estimated wall clock</span><span class="mono">${fmtDuration(plan.estimated_wall_clock_s)}</span></div><div class="flex between mt-4"><span class="muted">node floor</span><span class="mono">${plan.node_requirements.cpus} cpu / ${plan.node_requirements.memory_mb} MB</span></div><div class="flex between mt-4"><span class="muted">runtime</span><span class="mono">${esc(plan.node_requirements.runtime)}${plan.node_requirements.isolated ? " · isolated" : " · local process"}</span></div></div>
+      <div class="small mt-12"><div class="flex between"><span class="muted">tasks</span><span class="mono">${plan.resolved_tasks.length}</span></div><div class="flex between mt-4"><span class="muted">estimated cost</span><span class="mono">${plan.estimated_cost_usd == null ? "Unknown" : fmtCost(plan.estimated_cost_usd, plan.cost_status, true)}</span></div><div class="flex between mt-4"><span class="muted">estimated wall clock</span><span class="mono">${fmtDuration(plan.estimated_wall_clock_s)}</span></div><div class="flex between mt-4"><span class="muted">node floor</span><span class="mono">${plan.node_requirements.cpus} cpu / ${plan.node_requirements.memory_mb} MB</span></div><div class="flex between mt-4"><span class="muted">runtime</span><span class="mono">${esc(plan.node_requirements.runtime)}${plan.node_requirements.isolated ? " · isolated" : " · local process"}</span></div></div>
       ${plan.warnings?.length ? `<div class="notice warn mt-12"><div>${plan.warnings.map(esc).join("<br/>")}</div></div>` : ""}
       ${plan.budget_ok ? `<button class="btn btn-primary btn-wide mt-16" id="start-run">Start run</button>` : `<div class="notice danger mt-12"><div>Plan exceeds a hard budget. Adjust the controls and rebuild.</div></div>`}
       <div class="muted tiny mt-8">run ${esc(run.run_id)} · spec ${short(run.spec_hash, 16)}</div>`;

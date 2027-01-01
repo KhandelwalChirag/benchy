@@ -254,18 +254,9 @@ def test_browser_fixture_still_fails_on_an_unexpected_driver_exception(monkeypat
         next(getattr(browser, "__wrapped__")())
 
 
-def _advance(page, title: str) -> None:
-    """Assert the wizard is showing ``title``, then click Next.
-
-    The guided setup is a five-panel wizard (Repository -> Benchmark and scope
-    -> Model and provider -> Assistant harness -> Review and start). Every panel
-    except the last has a Next button, so the caller must name the panel that is
-    currently on screen -- not the one it wants to reach.
-    """
-    panel_title = page.locator("#setup-panel-title")
-    panel_title.wait_for(state="visible", timeout=SETUP_TIMEOUT_MS)
-    expect(panel_title).to_have_text(title, timeout=20_000)
-    page.locator("[data-setup-next]").click()
+def _open_setup(live_server, page) -> None:
+    page.goto(f"{live_server['base_url']}/#/setup", wait_until="domcontentloaded")
+    page.locator("#setup-repo").wait_for(state="visible", timeout=SETUP_TIMEOUT_MS)
 
 
 def _open_fixture_run(live_server, page, name: str, tab: str = "") -> dict:
@@ -308,10 +299,10 @@ def test_rotor_draws_one_blade_per_trial_and_keeps_exclusions_unscored(live_serv
 
 def test_rotor_never_shows_unknown_cost_as_zero(live_server, page):
     _open_fixture_run(live_server, page, "big")
-    expect(page.locator(".run-snapshot")).to_contain_text("unknown")
+    expect(page.locator(".run-snapshot")).to_contain_text("Unknown")
     expect(page.locator(".run-snapshot")).not_to_contain_text("$0.00")
     label = page.locator("[data-blade]").first.get_attribute("aria-label")
-    assert "cost unknown" in label and "$0.00" not in label
+    assert "cost Unknown" in label and "$0.00" not in label
 
 
 def test_rotor_is_operable_from_the_keyboard(live_server, page):
@@ -462,10 +453,8 @@ def test_run_pages_never_scroll_sideways(live_server, page, width):
 def test_guided_connection_does_not_reuse_a_key_after_destination_change(live_server, page, change):
     base = live_server["base_url"]
     page.route("**/api/v1/setup/provider:test-connection", lambda route: route.abort())
-    page.goto(f"{base}/#/setup", wait_until="domcontentloaded")
+    _open_setup(live_server, page)
     page.locator("#setup-repo").fill("fixture://demo-harness")
-    _advance(page, "Repository")
-    _advance(page, "Benchmark and scope")
     page.locator("#setup-provider").select_option("openai-compatible")
     page.locator("#setup-model-input").fill("synthetic-model")
     page.locator("#setup-base-url").fill("https://a.example.invalid/v1")
@@ -486,8 +475,7 @@ def test_guided_run_reaches_verified_evidence(live_server, page):
     base = live_server["base_url"]
     page_errors: list[str] = []
     page.on("pageerror", lambda error: page_errors.append(str(error)))
-    page.goto(f"{base}/#/setup", wait_until="domcontentloaded")
-    page.locator("#setup-repo").wait_for(state="visible", timeout=30_000)
+    _open_setup(live_server, page)
 
     # Deterministic model of the CI flake (run 46887227606 attempt 1): the run
     # detail poll can land after the status flips to COMPLETED but before
@@ -518,18 +506,15 @@ def test_guided_run_reaches_verified_evidence(live_server, page):
 
     page.route(run_detail, strip_bundle_while_finalizing)
 
+    # The repository is the only answer without a default.
     page.locator("#setup-repo").fill("fixture://demo-harness")
-    # Step 1 is the Repository panel: assert it, then advance through every
-    # remaining panel in order. The last click lands on Review and start.
-    _advance(page, "Repository")
-    _advance(page, "Benchmark and scope")
-    _advance(page, "Model and provider")
-    _advance(page, "Assistant harness")
-
-    # The review must name the fixture model and a concrete scope before start.
-    expect(page.locator("#setup-panel-title")).to_have_text("Review and start", timeout=20_000)
-    expect(page.locator(".review-grid")).to_contain_text("fixture-model")
+    expect(page.locator("#setup-model-select")).to_have_value(re.compile("fixture-model$"))
+    expect(page.locator("#setup-count")).to_contain_text("2 trials")
+    expect(page.locator("#setup-benchmark-state")).to_contain_text("2 tasks chosen")
+    expect(page.locator("#setup-key-state")).to_contain_text("No key needed")
+    expect(page.locator("#setup-model-state")).to_contain_text("Price known")
     page.locator("[data-setup-start]").click()
+    expect(page.locator("[data-setup-starting], .run-heading")).to_be_visible()
 
     page.wait_for_url(re.compile(r"#/runs/run_[0-9a-f]+"), timeout=SETUP_TIMEOUT_MS)
     run_id = page.url.rsplit("/", 1)[-1]
@@ -581,6 +566,117 @@ def test_guided_run_reaches_verified_evidence(live_server, page):
     assert payload["denominator"]["scored"] == 2
     assert payload["verification"]["repeats_per_trial"] == 2
     assert page_errors == [], page_errors
+
+
+def test_setup_puts_each_problem_beside_its_field(live_server, page):
+    _open_setup(live_server, page)
+    expect(page.locator(".ask h2")).to_have_text(
+        ["1Harness repository", "2Benchmarks", "3API key", "4Model"]
+    )
+    assert page.locator(".advanced").get_attribute("open") is None
+    posted: list[str] = []
+    page.on("request", lambda r: r.method == "POST" and posted.append(r.url))
+    page.locator("[data-setup-start]").click()
+    expect(page.locator("#setup-problem-repo")).to_contain_text("Enter the repository address")
+    expect(page.locator("#setup-repo")).to_be_focused()
+    expect(page.locator("#setup-repo")).to_have_attribute("aria-invalid", "true")
+
+    page.locator("#setup-repo").fill("fixture://demo-harness")
+    expect(page.locator("#setup-problem-repo")).to_be_hidden()
+    page.locator('input[name="setup-version"]:checked').click()
+    page.locator("[data-setup-start]").click()
+    expect(page.locator("#setup-problem-benchmarks")).to_contain_text("at least one benchmark")
+
+    # A problem under Advanced opens it.
+    page.locator('input[name="setup-version"]').first.check()
+    page.locator(".advanced > summary").click()
+    page.locator("#setup-trials").fill("0")
+    page.locator(".advanced > summary").click()
+    page.locator("[data-setup-start]").click()
+    expect(page.locator("#setup-trials")).to_be_visible()
+    expect(page.locator("#setup-problem-trials")).to_contain_text("1 to 50")
+    assert posted == []
+
+
+def test_spend_limit_sends_an_explicit_null_and_never_prices_unknown_as_zero(live_server, page):
+    _open_setup(live_server, page)
+    page.locator("#setup-repo").fill("fixture://demo-harness")
+    expect(page.locator("#setup-max-usd")).to_have_value("5")
+    page.locator("#setup-model-select").select_option(label="Mystery model (unknown price)")
+    expect(page.locator("#setup-spend-tokens")).to_be_checked()
+    expect(page.locator("#setup-model-state")).to_contain_text("Price unknown")
+    expect(page.locator("#setup-summary")).not_to_contain_text("$0")
+    page.locator("#setup-spend-usd").check()
+    expect(page.locator("#setup-spend-note")).to_contain_text("cannot be enforced")
+    page.locator("#setup-spend-tokens").check()
+
+    page.route("**/api/v1/setup/sessions", lambda route: route.abort())
+    with page.expect_request("**/api/v1/setup/sessions") as request:
+        page.locator("[data-setup-start]").click()
+    payload = request.value.post_data_json
+    assert "max_usd" in payload and payload["max_usd"] is None
+
+
+def test_failed_setup_asks_for_one_thing_and_can_be_edited(live_server, page, tmp_path):
+    repo = tmp_path / "no-entrypoint"
+    repo.mkdir()
+    (repo / "notes.txt").write_text("nothing to run here\n")
+    for args in (["init", "-q"], ["add", "."], ["-c", "user.email=a@b.invalid", "-c", "user.name=t", "commit", "-qm", "init"]):
+        subprocess.run(["git", *args], cwd=repo, check=True)
+    _open_setup(live_server, page)
+    page.locator("#setup-repo").fill(str(repo))
+    page.locator("[data-setup-start]").click()
+
+    bar = page.locator(".alertbar")
+    expect(bar).to_have_count(1, timeout=SETUP_TIMEOUT_MS)
+    expect(bar.locator("button")).to_have_count(1)
+    expect(page.locator(".steps li.failed")).to_contain_text("Build and check the harness")
+    session_url = page.url
+    bar.get_by_role("button", name="Edit inputs").click()
+    expect(page.locator("#setup-panel-title")).to_have_text("Edit saved setup")
+    expect(page.locator("#setup-repo")).to_have_value(str(repo))
+    page.locator("#setup-repo").fill("fixture://demo-harness")
+    page.locator("[data-setup-save]").click()
+    expect(page.locator("#setup-panel-title")).to_have_text("Saved, not started")
+    expect(page.locator(".facts").first).to_contain_text("fixture://demo-harness")
+    assert page.url == session_url
+
+    # Reloading the saved setup reads it back from the server.
+    page.reload(wait_until="domcontentloaded")
+    expect(page.locator(".facts").first).to_contain_text("fixture://demo-harness")
+    page.locator("[data-setup-resume-start]").click()
+    page.wait_for_url(re.compile(r"#/runs/run_[0-9a-f]+"), timeout=SETUP_TIMEOUT_MS)
+
+
+@pytest.mark.parametrize("width", [375, 768, 1280, 1920])
+def test_setup_pages_never_scroll_sideways(live_server, page, width):
+    page.set_viewport_size({"width": width, "height": 900})
+    for route, ready in (("setup", "#setup-repo"), ("onboard", "#repo-url"), ("handoff", "#handoff-repo")):
+        page.goto(f"{live_server['base_url']}/#/{route}", wait_until="domcontentloaded")
+        page.locator(ready).wait_for(timeout=30_000)
+        page.evaluate("document.querySelectorAll('details').forEach(d => d.open = true)")
+        over = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+        assert over <= 0, f"{route} overflows by {over}px at {width}px"
+
+
+def test_setup_is_operable_from_the_keyboard(live_server, page):
+    _open_setup(live_server, page)
+    page.locator("#setup-repo").focus()
+    page.keyboard.type("fixture://demo-harness")
+    order = []
+    for _ in range(40):
+        page.keyboard.press("Tab")
+        order.append(page.evaluate("document.activeElement.id || document.activeElement.getAttribute('name') || document.activeElement.textContent.trim()"))
+        if order[-1] == "Start evaluation":
+            break
+    wanted = ["setup-version", "setup-provider", "setup-model-select", "setup-spend", "Start evaluation"]
+    positions = [next(i for i, name in enumerate(order) if name.startswith(w)) for w in wanted]
+    assert positions == sorted(positions), order
+    # A choice that rebuilds the page keeps focus where it was.
+    page.locator("#setup-spend-usd").focus()
+    page.keyboard.press("ArrowDown")
+    expect(page.locator("#setup-spend-tokens")).to_be_focused()
+    expect(page.locator("#setup-spend-tokens")).to_be_checked()
 
 
 def test_keyboard_focus_and_skip_link_in_a_real_browser(live_server, page):
