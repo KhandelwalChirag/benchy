@@ -2,6 +2,26 @@
 
 All notable changes to this project are documented here.
 
+## Unreleased
+
+### Changed
+- Redesigned the web console: one slim blade per recorded trial, paired run
+  comparison and plainer wording. The Three.js and GSAP files are gone.
+- Setup is one page with four answers (repository, benchmarks, API key, model)
+  and a progress view through the first trial.
+- A verifier command that times out or is OOM-killed on every repeat is now a
+  scored `FAIL`. A mix with a pass stays `VERIFIER_UNSTABLE`, and a lost sandbox
+  stays excluded.
+
+### Fixed
+- Budget refusals and gateway requests that cannot be bounded exclude the trial
+  instead of scoring it. Ordinary, responses and messages requests are bounded,
+  unbilled reservations are released, and pausing spares leased trials.
+- "No dollar limit" is honoured as token-only mode, including when a saved setup
+  is edited. An unknown price still reads as Unknown.
+- Source code with secret-like names is kept, and omitted files are recorded.
+- A stopped setup shows its "Edit inputs" or "Retry start" action once.
+
 ## 2.1.0 — 2026-11-16
 
 **Release status:** locally verified release preparation. The wheel and sdist

@@ -340,6 +340,8 @@ tr[data-agent] { cursor: pointer; }
 .alertbar .btn { min-height: 28px; border-color: var(--alert-ink); color: var(--alert-ink); }
 .alertbar .btn:hover:not(:disabled) { background: rgba(0, 0, 0, 0.1); border-color: var(--alert-ink); }
 .alertbar a { text-decoration: underline; }
+/* Keyboard focus and scrollIntoView stop above the bar, not underneath it. */
+html:has(.alertbar) { scroll-padding-bottom: 128px; }
 
 .toast-stack { position: fixed; right: var(--s-4); bottom: var(--s-4); z-index: 90; display: grid; gap: var(--s-2); max-width: min(380px, calc(100vw - 32px)); }
 .toast { padding: var(--s-3) var(--s-4); background: var(--surface-2); border: 1px solid var(--line-strong); border-left: 3px solid var(--muted); border-radius: var(--r-1); font-size: var(--t-m); transition: opacity 160ms; overflow-wrap: anywhere; }

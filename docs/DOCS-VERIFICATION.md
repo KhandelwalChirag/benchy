@@ -100,14 +100,21 @@ performed: the contract says it is retained, and the dry-run proves the plan.
 
 ## 6. Browser capture of the guided flow
 
-The captured images are real Chromium screenshots, not mockups:
+The images listed below were later replaced with captures of the one-page setup
+(repository, benchmarks, API key and model, then a progress view, the run and its
+evidence). That flow is covered by
+`tests/launch/test_browser_e2e.py::test_guided_run_reaches_verified_evidence`.
+The browser versions and run id below belong to the original capture, not to the
+replacement images.
+
+The original captures were real Chromium screenshots, not mockups:
 
 - Server: `benchy up` on `127.0.0.1:8799`, temp `BENCHY_HOME`, fixture repo,
   deterministic fixture model, process/simulated runtime.
 - Browser: **Chrome for Testing 159.0.8154.6** driven by **Playwright 1.65.1**
   on the Windows host against the WSL server.
-- Flow: `#/setup` → repository → benchmark → model → assistant → review →
-  Start → async “Setting up” phases → completed run → Evidence.
+- Flow: `#/setup` → Start → async “Setting up” phases → completed run →
+  Evidence.
 - Page errors: `[]`. Run: `run_48f4f02790ef6175`, `COMPLETED`, `2/2`, 0
   excluded, `evidence verified`, 15-artifact bundle.
 - Artifacts: `docs/benchy/images/guided-setup-review.png`,

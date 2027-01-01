@@ -3888,12 +3888,13 @@ function setupSessionView(session) {
   const canRetry = setupActionAllowed(session, "retry", ["failed", "cancelled"].includes(status));
   // One action in the alert bar: fix the answer the server named, else retry.
   let alert = "";
+  let alertAction = "";
   if (status === "failed" || (error && status === "draft")) {
     const fields = error?.fields || {};
     const named = Object.keys(fields).some((key) => SETUP_SERVER_FIELDS[key] || key === "harness_status") || failedGates.length > 0;
-    const action = named && canEdit.allowed
-      ? '<button type="button" class="btn" data-setup-edit>Edit inputs</button>'
-      : canRetry.allowed ? '<button type="button" class="btn" data-setup-resume-start>Retry start</button>' : "";
+    alertAction = named && canEdit.allowed ? "edit" : canRetry.allowed ? "retry" : "";
+    const action = alertAction === "edit" ? '<button type="button" class="btn" data-setup-edit>Edit inputs</button>'
+      : alertAction === "retry" ? '<button type="button" class="btn" data-setup-resume-start>Retry start</button>' : "";
     alert = alertBar(named ? "Setup needs a change from you." : "Setup stopped. Try it again.", action);
   }
   return `<div class="progress-view">
@@ -3903,7 +3904,7 @@ function setupSessionView(session) {
     ${session.warnings?.length ? `<div class="notice warn mt-16"><div>${session.warnings.map(esc).join("<br/>")}</div></div>` : ""}
     ${session.assistant_diagnostic?.fallback ? `<div class="notice warn mt-12" role="status"><div><strong>Setup assistant fell back to the scanner.</strong> ${esc({ invalid_output: "The assistant returned no usable setup proposal.", unavailable: "The assistant was unavailable.", timeout: "The assistant timed out." }[session.assistant_diagnostic.status] || "The proposal could not be used.")}</div></div>` : ""}
     ${setupSessionFacts(session)}
-    ${setupSessionActions(session, Boolean(alert))}
+    ${setupSessionActions(session, Boolean(alert), alertAction)}
     ${setupSessionDetails(session)}
     ${job.job_id ? setupLog(session) : ""}
     ${alert}
@@ -3916,7 +3917,8 @@ function setupActionAllowed(session, name, fallback) {
   return { allowed: Boolean(fallback), reason: fallback ? "" : "This action is not available for the current session state." };
 }
 
-function setupSessionActions(session, alerted = false) {
+/* The action the alert bar holds is not repeated in the button row. */
+function setupSessionActions(session, alerted = false, inAlert = "") {
   const primary = alerted ? "btn" : "btn btn-primary";
   const status = session?.status || "draft";
   const canStart = setupActionAllowed(session, "start", !session?.run_id && ["draft", "failed", "cancelled"].includes(status));
@@ -3935,8 +3937,8 @@ function setupSessionActions(session, alerted = false) {
     .map(([label, entry]) => `<div><strong>${label} unavailable:</strong> ${esc(entry.reason)}</div>`);
   return `<div class="flex gap-8 wrap mt-20">
     ${session?.run_id ? `<a class="btn btn-primary" href="#/runs/${encodeURIComponent(session.run_id)}">Open run</a>` : ""}
-    ${canRetry.allowed ? `<button type="button" class="${primary}" data-setup-resume-start>Retry start</button>` : canStart.allowed ? `<button type="button" class="${primary}" data-setup-resume-start>${startLabel}</button>` : ""}
-    <button type="button" class="btn" data-setup-edit ${disabled(canEdit)}>Edit inputs</button>
+    ${inAlert === "retry" ? "" : canRetry.allowed ? `<button type="button" class="${primary}" data-setup-resume-start>Retry start</button>` : canStart.allowed ? `<button type="button" class="${primary}" data-setup-resume-start>${startLabel}</button>` : ""}
+    ${inAlert === "edit" ? "" : `<button type="button" class="btn" data-setup-edit ${disabled(canEdit)}>Edit inputs</button>`}
     <button type="button" class="btn" data-setup-duplicate ${disabled(canDuplicate)}>Duplicate</button>
     <button type="button" class="btn btn-ghost" data-setup-delete ${disabled(canDelete)}>Delete session</button>
     <a class="btn btn-ghost" href="#/setup" data-setup-new>New evaluation</a>

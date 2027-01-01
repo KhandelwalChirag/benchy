@@ -617,12 +617,17 @@ def test_spend_limit_sends_an_explicit_null_and_never_prices_unknown_as_zero(liv
     assert "max_usd" in payload and payload["max_usd"] is None
 
 
-def test_failed_setup_asks_for_one_thing_and_can_be_edited(live_server, page, tmp_path):
+def _no_entrypoint_repo(tmp_path):
     repo = tmp_path / "no-entrypoint"
     repo.mkdir()
     (repo / "notes.txt").write_text("nothing to run here\n")
     for args in (["init", "-q"], ["add", "."], ["-c", "user.email=a@b.invalid", "-c", "user.name=t", "commit", "-qm", "init"]):
         subprocess.run(["git", *args], cwd=repo, check=True)
+    return repo
+
+
+def test_failed_setup_asks_for_one_thing_and_can_be_edited(live_server, page, tmp_path):
+    repo = _no_entrypoint_repo(tmp_path)
     _open_setup(live_server, page)
     page.locator("#setup-repo").fill(str(repo))
     page.locator("[data-setup-start]").click()
@@ -646,6 +651,86 @@ def test_failed_setup_asks_for_one_thing_and_can_be_edited(live_server, page, tm
     expect(page.locator(".facts").first).to_contain_text("fixture://demo-harness")
     page.locator("[data-setup-resume-start]").click()
     page.wait_for_url(re.compile(r"#/runs/run_[0-9a-f]+"), timeout=SETUP_TIMEOUT_MS)
+
+
+def _session_budget(live_server, page, session_id: str) -> dict:
+    response = page.request.get(f"{live_server['base_url']}/api/v1/setup/sessions/{session_id}")
+    assert response.ok, response.text()
+    return response.json()["budget"]
+
+
+def test_no_dollar_limit_starts_a_token_only_run_with_unknown_cost(live_server, page):
+    _open_setup(live_server, page)
+    page.locator("#setup-repo").fill("fixture://demo-harness")
+    page.locator("#setup-model-select").select_option(label="Mystery model (unknown price)")
+    expect(page.locator("#setup-spend-tokens")).to_be_checked()
+    page.locator("[data-setup-start]").click()
+    page.wait_for_url(re.compile(r"#/runs/run_[0-9a-f]+"), timeout=SETUP_TIMEOUT_MS)
+    run_id = page.url.rsplit("/", 1)[-1]
+    expect(page.locator(".run-heading .badge")).to_have_text("Completed", timeout=SETUP_TIMEOUT_MS)
+    expect(page.locator(".run-snapshot")).to_contain_text("Unknown")
+    expect(page.locator(".run-snapshot")).not_to_contain_text("$0")
+
+    run = page.request.get(f"{live_server['base_url']}/api/v1/runs/{run_id}").json()
+    assert run["spec"]["budget"]["max_usd"] is None
+    assert run["spec"]["budget"]["max_completion_tokens"] > 0
+    assert run["totals"]["cost_status"] == "UNKNOWN"
+
+
+def test_saved_setup_changes_between_a_dollar_limit_and_none(live_server, page):
+    options = page.request.get(f"{live_server['base_url']}/api/v1/setup/options").json()
+    version = next(v for v in options["benchmark_versions"] if "terminal-bench" in v["benchmark_name"])
+    created = page.request.post(
+        f"{live_server['base_url']}/api/v1/setup/sessions",
+        data={"repo_url": "fixture://demo-harness", "model_ref": "fixture-model", "max_usd": 5,
+              "benchmark_version_ids": [version["benchmark_version_id"]]},
+    )
+    assert created.status == 201, created.text()
+    session_id = created.json()["session_id"]
+    page.goto(f"{live_server['base_url']}/#/setup/{session_id}", wait_until="domcontentloaded")
+    facts = page.locator(".facts").first
+    expect(facts).to_contain_text("$5.00")
+
+    def edit(choose) -> None:
+        page.get_by_role("button", name="Edit inputs").click()
+        expect(page.locator("#setup-panel-title")).to_have_text("Edit saved setup")
+        choose()
+        page.locator("[data-setup-save]").click()
+        expect(page.locator("#setup-panel-title")).to_have_text("Saved, not started")
+
+    edit(lambda: page.locator("#setup-spend-tokens").check())
+    expect(facts).to_contain_text("No dollar limit, token limits only")
+    assert _session_budget(live_server, page, session_id)["max_usd"] is None
+    page.reload(wait_until="domcontentloaded")
+    expect(facts).to_contain_text("No dollar limit, token limits only")
+
+    def seven_dollars() -> None:
+        expect(page.locator("#setup-spend-tokens")).to_be_checked()
+        page.locator("#setup-spend-usd").check()
+        page.locator("#setup-max-usd").fill("7")
+
+    edit(seven_dollars)
+    expect(facts).to_contain_text("$7.00")
+    assert _session_budget(live_server, page, session_id)["max_usd"] == 7
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+def test_stopped_setup_offers_edit_once_and_the_bar_ends_below_the_actions(live_server, page, tmp_path, width):
+    repo = _no_entrypoint_repo(tmp_path)
+    page.set_viewport_size({"width": width, "height": 700})
+    _open_setup(live_server, page)
+    page.locator("#setup-repo").fill(str(repo))
+    page.locator("[data-setup-start]").click()
+    bar = page.locator(".alertbar")
+    expect(bar).to_have_count(1, timeout=SETUP_TIMEOUT_MS)
+    expect(page.get_by_role("button", name="Edit inputs")).to_have_count(1)
+    # Tabbing or scrolling to a control must not leave it underneath the bar.
+    page.evaluate("document.documentElement.style.scrollBehavior = 'auto'")
+    for name in ("Retry start", "Duplicate", "Delete session"):
+        button = page.get_by_role("button", name=name)
+        button.evaluate("node => node.scrollIntoView({block: 'end'})")
+        box, cover = button.bounding_box(), bar.bounding_box()
+        assert box["y"] + box["height"] <= cover["y"] + 0.5, f"{name} is under the bar at {width}px"
 
 
 @pytest.mark.parametrize("width", [375, 768, 1280, 1920])

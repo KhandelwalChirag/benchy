@@ -36,6 +36,16 @@ Key technical references: [`ARCHITECTURE.md`](ARCHITECTURE.md), [`CLI.md`](CLI.m
 
 ## Measured evidence
 
+### Console redesign, one-page setup and scoring fixes (2027-01-01)
+
+Fixture-model tests, with no real provider call, cover the following. A real
+browser starts an evaluation from the one-page setup and reaches verified
+evidence. Choosing an unknown-price model starts a token-only run whose cost
+reads as Unknown, and a saved setup can move from a dollar limit to no limit and
+back. A verifier timeout or OOM kill on every repeat scores `FAIL`, while a
+budget refusal or an unsupported API excludes the trial before the verifier can
+score it.
+
 ### SkillPilot canary (2026-12-28)
 
 A public [SkillPilot checkout](https://github.com/YorkHsu2017/skillPilot/tree/085af47fb4bd849a92dcda64342285aa70346d3a) passed all nine Docker onboarding gates after supplying its documented one-shot entrypoint and adding support for its `write_file(path, content)` tool to Benchy's deterministic smoke model. The initial scanner-only attempt passed eight gates and failed the smoke task. This was an operator-assisted onboarding canary, so it does not change the historical zero-touch sweep below.
