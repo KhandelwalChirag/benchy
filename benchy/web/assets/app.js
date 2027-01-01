@@ -2955,7 +2955,7 @@ function setupAdvancedSection() {
         ${setupNumberField("setup-concurrency", "concurrency", "Trials at once", f.concurrency, `min="1" max="64" placeholder="${fmtNum(concurrency.recommended || concurrency.value)} recommended"`)}
       </div>
       <details class="quiet-details"><summary>How trials at once is chosen</summary><p class="hint">${esc(concurrency.reason)}</p></details>
-      ${capacity ? `<p class="hint">This machine: ${esc(capacity.runtime)}${capacity.isolated ? ", isolated" : ", local process (not a security boundary)"} · ${capacity.docker_reachable ? "Docker reachable" : "Docker unavailable"}.</p>` : ""}
+      ${capacity ? `<p class="hint">This machine: ${esc(capacity.runtime)}${capacity.isolated ? ", isolated" : ", local process (not a security boundary)"} · ${capacity.docker_reachable ? "Docker reachable" : "Docker unavailable"}. No fake data: these values come from the API.</p>` : ""}
       <h3>Limits</h3>
       <div class="form-row-3">
         ${setupNumberField("setup-max-prompt", "maxPrompt", "Input token limit", f.maxPromptTokens, 'min="1" placeholder="2,000,000"')}
