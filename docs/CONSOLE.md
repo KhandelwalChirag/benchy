@@ -3,14 +3,28 @@
 `benchy up` serves the API, the worker, and the web console at
 `http://127.0.0.1:8787/`. The console is a single-page app in
 [`benchy/web`](../benchy/web) that uses only `/api/v1` and has no build step.
-The workbench and run summary use an open instrument view. The scored result
-is the primary reading. Evidence, exclusions, spend, and duration sit beside it
-on the run summary. The locally served Three.js and GSAP illustration traces
-the path from repository to trials to evidence, with accents based on run state.
-It can be paused directly and uses a static view without WebGL or with reduced
-motion enabled.
-The [third-party notices](../benchy/web/assets/vendor/NOTICE.txt) cover the
-vendored browser files.
+## The trial rotor
+
+Overview and the run summary are built around one radial instrument. Each blade
+is one trial, ordered by task. Blade length shows duration, and colour plus a
+distinct shape shows the result: solid for passed, a detached cap for failed,
+dashed for running, outline for not finished. Excluded (hatched) and
+verifier-unstable (broken) blades sit apart under a "not scored" arc, outside
+the denominator. Hover or focus a blade for task, result, duration, attempts and
+cost; click or press Enter to open the trial. Arrow keys, Home and End move
+between blades, and a hidden table lists the same records.
+
+Other graphs appear only when the API has the data: sorted trial durations
+(Trials), a timeline of setup, agent and verification phases (Timeline), spend
+and token use against the run's caps with reservations shown separately, pass
+rate across three or more runs of the same benchmark version (Overview), and
+paired pass rates per task (Compare).
+
+Motion follows events: blades grow once when a run first loads and flash when a
+trial starts or resolves; only running blades keep moving. Reduced motion turns
+all of it off. The console loads no third-party JavaScript; the
+[third-party notices](../benchy/web/assets/vendor/NOTICE.txt) cover the vendored
+files. The screenshots below predate this layout.
 
 | | |
 |---|---|
@@ -32,15 +46,9 @@ and recovery notes. Open a task to inspect its attempts and verifier repeats.
 Timeline keeps raw event data behind individual disclosures, and Evidence groups
 files by task. File details expose the full path and hash.
 
-The redesign used scale and grouping to establish the first reading order, then
-placed progressively deeper details on the same alignment. The console's
-approach draws on [Nielsen Norman Group's visual hierarchy guidance](https://www.nngroup.com/articles/visual-hierarchy-ux-definition/)
-and the [Carbon dashboard guidance](https://www.carbondesignsystem.com/building-blocks/data-visualization/dashboards).
-The [Carbon motion guidance](https://www.carbondesignsystem.com/building-blocks/foundations/motion/overview)
-informed the distinction between the overview illustration and the quiet run
-workspace. [Searching for Birds](https://searchingforbirds.visualcinnamon.com/),
-a [Webby People's Voice winner](https://winners.webbyawards.com/2026/websites-and-mobile-sites/features-design/best-data-visualization/384216/searching-for-birds),
-provided a reference for presenting the result before offering deeper inspection.
+Colour is reserved for results and warnings. A bar at the bottom of a page
+appears only when something needs you: failed verification, a blocked budget, a
+repair proposal, a paused or failed run, or a stopped worker.
 
 ## What the console includes
 

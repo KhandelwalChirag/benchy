@@ -64,6 +64,8 @@ The follow-up introduced shared request reservations for model preflight and con
 
 The reference-led dashboard revision centers the scored result and its evidence state on the workbench and run summary. The wireframe execution diagram runs independently of the pointer and supports pause, reduced motion, and offline assets. Evidence and other detail tabs use a compact layout. Strict Chromium and accessibility checks passed 14 tests, and the launch gate passed 44. The fixture walkthrough captured 35 desktop and mobile views.
 
+The console's looping wireframe illustration, with Three.js and GSAP, has since been replaced by a trial rotor: one blade per recorded trial, with excluded and verifier-unstable trials drawn outside the scored set. The two paragraphs above describe the earlier revisions.
+
 ### Historical evaluation sweeps
 
 The following measurements come from the earlier December 2026 evaluation sweeps. The repository no longer carries the agent control plane that produced them. Git history preserves their original evidence links.
