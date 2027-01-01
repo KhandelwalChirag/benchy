@@ -5,6 +5,8 @@ No test here reaches a real model: upstream sends are replaced in-process.
 
 import json
 import socket
+import threading
+import time
 import urllib.error
 
 import pytest
@@ -335,3 +337,60 @@ def test_stream_options_retry_uses_one_reservation(context, run_factory):
     summary = context.store.budget_ledger_summary(run.run_id)
     assert summary["settled"]["requests"] == 1 and summary["settled"]["completion_tokens"] == 1
     assert summary["uncertain"]["requests"] == 0 and gateway.stats.calls == 1
+
+
+# -- 5. waiting for outstanding reservations ------------------------------
+
+
+def _pair(context, run_factory, cap):
+    run, model, a, first = _claimed(
+        context, run_factory, ("add-two-numbers", "write-greeting"), max_completion_tokens=cap)
+    b = context.store.claim_next_trial(holder_id="b", node_id="n")
+    second = BudgetLedger(context.store, run.run_id, b.trial.trial_id, b.lease.fence)
+    return run, model, first, second, b
+
+
+def _later(action, seconds=0.5):
+    timer = threading.Timer(seconds, action)
+    timer.start()
+    return timer
+
+
+def test_parallel_trial_waits_for_settlement_instead_of_a_false_cap_hit(context, run_factory):
+    _, model, first, second, _ = _pair(context, run_factory, 100)
+    held, _ = first.reserve(model, _body(model), 100)
+    timer = _later(lambda: first.settle(held, {"prompt_tokens": 1, "completion_tokens": 1}))
+    _, granted = second.reserve(model, _body(model), 100, wait_s=30)
+    timer.join()
+    assert granted == 99
+
+
+def test_wait_ends_with_a_denial_when_the_budget_is_truly_spent(context, run_factory):
+    _, model, first, second, _ = _pair(context, run_factory, 100)
+    held, _ = first.reserve(model, _body(model), 100)
+    timer = _later(lambda: first.settle(held, None))
+    started = time.monotonic()
+    with pytest.raises(BudgetDenied, match="cap reached"):
+        second.reserve(model, _body(model), 100, wait_s=30)
+    timer.join()
+    assert time.monotonic() - started < 10
+
+
+@pytest.mark.parametrize("end", ["cancel", "lease", "deadline", "stop", "timeout"])
+def test_wait_is_bounded(context, run_factory, monkeypatch, end):
+    run, model, first, second, b = _pair(context, run_factory, 100)
+    first.reserve(model, _body(model), 100)
+    stop = threading.Event()
+    actions = {
+        "cancel": lambda: context.runs.cancel(run.run_id, reason="stop"),
+        "lease": lambda: context.store.release_lease(b.lease.lease_id, fence=b.lease.fence),
+        "deadline": lambda: monkeypatch.setattr("benchy.budget.time.time", lambda: 10**12),
+        "stop": stop.set,
+        "timeout": lambda: None,
+    }
+    timer = _later(actions[end])
+    started = time.monotonic()
+    with pytest.raises(BudgetDenied):
+        second.reserve(model, _body(model), 100, wait_s=2 if end == "timeout" else 30, stop=stop)
+    timer.join()
+    assert time.monotonic() - started < 10

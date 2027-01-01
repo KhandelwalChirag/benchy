@@ -215,6 +215,8 @@ class GatewayConfig:
     advertise_host: str = "127.0.0.1"
     bind_host: str = "127.0.0.1"
     timeout_s: float = 600.0
+    # How long a request may wait for other trials' reservations to settle.
+    budget_wait_s: float = 0.0
     on_call: Optional[Callable[[dict[str, Any]], None]] = None
     budget_ledger: Optional[BudgetLedger] = None
 
@@ -305,6 +307,7 @@ class Gateway:
         self.stats = GatewayStats()
         self._lock = threading.RLock()
         self._forward_lock = threading.Lock()
+        self._stopping = threading.Event()
         self._server: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
         self.port: Optional[int] = None
@@ -334,6 +337,7 @@ class Gateway:
         return self.base_url
 
     def stop(self) -> None:
+        self._stopping.set()
         if self._server:
             self._server.shutdown()
             self._server.server_close()
@@ -560,6 +564,7 @@ class Gateway:
             try:
                 reservation, ceiling = self.config.budget_ledger.reserve(
                     self.config.model, request_body, ceiling, api,
+                    wait_s=self.config.budget_wait_s, stop=self._stopping,
                 )
             except UnsupportedRequest as exc:
                 return self._unsupported(path, str(exc), request_body)

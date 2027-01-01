@@ -9,6 +9,8 @@ further requests when detected. Unknown usage retains the full reservation.
 from __future__ import annotations
 
 import json
+import threading
+import time
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from typing import Any, TYPE_CHECKING
 
@@ -21,6 +23,14 @@ NANO = Decimal(1_000_000_000)
 
 class BudgetDenied(RuntimeError):
     """A request cannot safely be admitted."""
+
+
+class BudgetPending(BudgetDenied):
+    """Denied only by reservations still in flight; settlement may free room."""
+
+    def __init__(self, reason: str, deadline: float):
+        super().__init__(reason)
+        self.deadline = deadline
 
 
 class UnsupportedRequest(BudgetDenied):
@@ -184,12 +194,29 @@ class BudgetLedger:
 
     def reserve(
         self, model: ModelRef, body: dict[str, Any], output: int, api: str = "chat",
+        *, wait_s: float = 0.0, stop: threading.Event | None = None,
     ) -> tuple[str, int]:
+        """Reserve, waiting up to ``wait_s`` for other requests to settle.
+
+        A waiter holds no reservation, so waiters cannot deadlock each other.
+        Cancel and lease loss deny on the next poll; ``stop`` and the run
+        deadline end the wait too.
+        """
         bound = prompt_bound(body, api)
-        return self.store.reserve_budget_request(
-            self.run_id, self.trial_id, self.fence, bound, output,
-            model.endpoint_id, model.model_id,
-        )
+        stop = stop or threading.Event()
+        give_up = time.monotonic() + wait_s
+        waiting = wait_s > 0
+        while True:
+            try:
+                return self.store.reserve_budget_request(
+                    self.run_id, self.trial_id, self.fence, bound, output,
+                    model.endpoint_id, model.model_id, may_wait=waiting,
+                )
+            except BudgetPending as pending:
+                if stop.wait(0.2) or time.time() >= pending.deadline:
+                    raise
+                # Out of patience: take what is free now, or be denied.
+                waiting = time.monotonic() < give_up
 
     def settle(self, request_id: str, usage: dict[str, int] | None) -> None:
         self.store.settle_budget_request(request_id, usage)

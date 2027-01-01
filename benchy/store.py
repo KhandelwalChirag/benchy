@@ -1694,15 +1694,19 @@ class Store:
 
     def reserve_budget_request(
         self, run_id: str, trial_id: str, fence: int, prompt: int, output: int,
-        endpoint_id: str, model_id: str,
+        endpoint_id: str, model_id: str, *, may_wait: bool = False,
     ) -> tuple[str, int]:
         """Atomically reserve against the frozen run budget across processes."""
         from decimal import Decimal
-        from benchy.budget import BudgetDenied, output_within_usd, usd_cap_nano, usd_nano
+        from benchy.budget import (
+            BudgetDenied, BudgetPending, output_within_usd, usd_cap_nano, usd_nano,
+        )
         from benchy.costing import CostStatus
 
         with self._tx() as c:
-            run = c.execute("SELECT status,spec_json FROM runs WHERE run_id=?", (run_id,)).fetchone()
+            run = c.execute(
+                "SELECT status,spec_json,started_at,created_at FROM runs WHERE run_id=?", (run_id,),
+            ).fetchone()
             if run is None:
                 raise BudgetDenied("run does not exist")
             if trial_id:
@@ -1764,14 +1768,36 @@ class Store:
                 "SELECT COALESCE(SUM(prompt_charged),0) p, COALESCE(SUM(completion_charged),0) c,"
                 "COALESCE(SUM(usd_charged_nano),0) u FROM budget_requests WHERE run_id=?", (run_id,),
             ).fetchone()
-            if prompt > int(budget["max_prompt_tokens"]) - used["p"]:
+            def grant(spent_p: int, spent_c: int, spent_u: int) -> int:
+                if prompt > int(budget["max_prompt_tokens"]) - spent_p:
+                    return -1
+                room = min(output, int(budget["max_completion_tokens"]) - spent_c)
+                if cap_usd is not None:
+                    available = usd_cap_nano(cap_usd) - spent_u
+                    room = min(room, output_within_usd(available, prompt, input_rate, output_rate))
+                return max(0, room)
+
+            granted = grant(used["p"], used["c"], used["u"])
+            if may_wait:
+                # Reservations that can still settle; a dead lease never will.
+                live = c.execute(
+                    "SELECT COALESCE(SUM(prompt_charged),0) p, COALESCE(SUM(completion_charged),0) c,"
+                    "COALESCE(SUM(usd_charged_nano),0) u FROM budget_requests r "
+                    "WHERE r.run_id=? AND r.status='RESERVED' AND (r.trial_id='' OR EXISTS ("
+                    "SELECT 1 FROM leases l WHERE l.run_id=r.run_id AND l.trial_id=r.trial_id "
+                    "AND l.fence=r.fence AND l.status='ACTIVE' AND l.expires_at>=?))", (run_id, now()),
+                ).fetchone()
+                if grant(*(used[k] - live[k] for k in ("p", "c", "u"))) > max(0, granted):
+                    started = run["started_at"] or run["created_at"]
+                    raise BudgetPending(
+                        "run budget is still reserved by requests in flight",
+                        float(started) + float(budget["max_wall_clock_s"]),
+                    )
+            if granted < 0:
                 raise BudgetDenied("run prompt-token cap reached")
-            output = min(output, int(budget["max_completion_tokens"]) - used["c"])
-            if cap_usd is not None:
-                available = usd_cap_nano(cap_usd) - used["u"]
-                output = min(output, output_within_usd(available, prompt, input_rate, output_rate))
-            if output <= 0:
+            if granted == 0:
                 raise BudgetDenied("run completion-token or USD cap reached")
+            output = granted
             usd = usd_nano(prompt, output, input_rate, output_rate) if price_known else 0
             request_id = f"budget_{uuid.uuid4().hex}"
             c.execute(

@@ -1248,6 +1248,7 @@ class TrialExecutor:
                     self.store, run.run_id, trial.trial_id,
                     self._fence_for(trial.trial_id, trial.attempts),
                 ),
+                budget_wait_s=GatewayConfig.timeout_s,
             )
         )
         gateway.start()
