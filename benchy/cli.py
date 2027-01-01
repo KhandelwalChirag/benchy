@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from benchy import __version__, build_info
+from benchy.benchmark_sources import cli as benchmark_sources_cli
 from benchy.benchmarks import ensure_builtins, register_local_suite, register_terminal_bench
 from benchy.config import Settings
 from benchy.context import AppContext
@@ -1910,6 +1911,7 @@ def build_parser() -> argparse.ArgumentParser:
     # benchmarks
     benchmarks = sub.add_parser("benchmarks", help="benchmark catalog")
     b_sub = benchmarks.add_subparsers(required=True)
+    benchmark_sources_cli.add_parsers(b_sub)
     p = b_sub.add_parser("list", help="list benchmark versions")
     common(p)
     p.set_defaults(func=cmd_benchmarks_list)

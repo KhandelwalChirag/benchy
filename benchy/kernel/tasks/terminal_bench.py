@@ -29,6 +29,14 @@ from benchy.kernel.core.models import Task
 
 _WORKDIR_RE = re.compile(r"^\s*WORKDIR\s+(.+?)\s*$", re.IGNORECASE)
 
+# Sandbox commands run in a login shell, whose /etc/profile replaces the PATH
+# the image declares. Official solutions and verifiers rely on the image PATH,
+# so release tasks restore it from the container's first process.
+_IMAGE_PATH = (
+    "p=$(tr '\\0' '\\n' </proc/1/environ 2>/dev/null | sed -n 's/^PATH=//p'); "
+    '[ -n "$p" ] && export PATH="$p"; '
+)
+
 
 def _parse_workdir(dockerfile: Path, default: str = "/app") -> str:
     if not dockerfile.exists():
@@ -119,8 +127,92 @@ def _normalize_artifact_specs(raw: list[Any]) -> list[dict[str, Any]]:
     return specs
 
 
-def load_terminal_bench(task_dir: str | Path) -> tuple[Task, dict[str, Any]]:
+def unsupported_features(
+    data: dict[str, Any], directory: Path
+) -> list[dict[str, str]]:
+    """Everything a task needs that the single-container runtime cannot do.
+
+    Each entry has a ``class``, a ``reason`` and the ``evidence`` in the task
+    that shows it. A task with any entry is excluded, never adapted.
+    """
+    env = data.get("environment") or {}
+    verifier = data.get("verifier") or {}
+    verifier_env = verifier.get("environment") or {}
+    found: list[dict[str, str]] = []
+
+    def add(kind: str, reason: str, evidence: str) -> None:
+        found.append({"class": kind, "reason": reason, "evidence": evidence})
+
+    for name in ("docker-compose.yaml", "docker-compose.yml", "compose.yaml"):
+        if (directory / "environment" / name).exists():
+            add("MULTI_CONTAINER", "needs compose sidecar services", f"environment/{name}")
+    for spec in _normalize_artifact_specs(list(data.get("artifacts") or [])):
+        if spec.get("service"):
+            add(
+                "MULTI_CONTAINER",
+                f"multi-container artifact service={spec['service']!r} ({spec['source']})",
+                "task.toml artifacts",
+            )
+    if verifier.get("collect"):
+        add(
+            "PRE_COLLECTION_HOOK",
+            "needs a command run in the agent environment before artifacts are collected",
+            "task.toml [[verifier.collect]]",
+        )
+    for label, section in (("environment", env), ("verifier.environment", verifier_env)):
+        if int(section.get("gpus") or 0) > 0:
+            add("GPU_REQUIRED", "needs a GPU", f"task.toml [{label}] gpus={section['gpus']}")
+        if section.get("mcp_servers"):
+            add("MCP_SERVER", "needs an MCP server", f"task.toml [{label}] mcp_servers")
+        for key in ("healthcheck", "skills_dir"):
+            if section.get(key):
+                add("UNSUPPORTED_ENVIRONMENT", f"needs {key}", f"task.toml [{label}] {key}")
+        if section.get("env"):
+            add("UNSUPPORTED_ENVIRONMENT", "needs environment variables", f"task.toml [{label}] env")
+    if verifier.get("env"):
+        add("UNSUPPORTED_ENVIRONMENT", "needs verifier variables", "task.toml [verifier.env]")
+    user = (data.get("agent") or {}).get("user")
+    if user:
+        add("AGENT_USER", f"needs the agent to run as user {user!r}", "task.toml [agent] user")
+    if data.get("steps"):
+        add("MULTI_STEP", "multi-step tasks are not supported", "task.toml [[steps]]")
+    return found
+
+
+def _prebuilt_spec(image: str, role: str, image_dir: Path) -> dict[str, str]:
+    """A one-line build that resolves to the release's digest-pinned image.
+
+    The build context holds only this Dockerfile, so nothing from the task
+    directory (tests, solution) can reach the image through it.
+    """
+    if "@sha256:" not in image:
+        raise ValueError(f"prebuilt {role} image is not pinned by digest: {image}")
+    key = sha256_text(image)[:16]
+    context = image_dir / key
+    context.mkdir(parents=True, exist_ok=True)
+    dockerfile = context / "Dockerfile"
+    dockerfile.write_text(f"FROM {image}\n", encoding="utf-8")
+    return {
+        "build_context": str(context),
+        "dockerfile": str(dockerfile),
+        "image_tag": f"benchy-tb-{role}-{key}",
+        "source_image": image,
+    }
+
+
+def _resources(section: dict[str, Any]) -> dict[str, Any]:
+    pairs = (("cpus", "cpus"), ("memory_mb", "memory_mb"), ("disk_mb", "storage_mb"))
+    return {out: section[key] for out, key in pairs if section.get(key) is not None}
+
+
+def load_terminal_bench(
+    task_dir: str | Path, *, image_dir: str | Path | None = None
+) -> tuple[Task, dict[str, Any]]:
     """Load a Terminal-Bench task directory.
+
+    With ``image_dir``, a task that declares prebuilt ``docker_image`` pins (the
+    official release bundle) runs those exact images instead of rebuilding
+    from its Dockerfiles.
 
     Returns (task, gold) where gold is `{"gold_files": ..., "gold_command": ...}`
     suitable for `SecretStore.put_gold_script`.
@@ -166,17 +258,11 @@ def load_terminal_bench(task_dir: str | Path) -> tuple[Task, dict[str, Any]]:
 
     copy_paths = list(data.get("artifacts") or [f"{workdir.rstrip('/')}/"])
     artifact_specs = _normalize_artifact_specs(copy_paths)
-    unsupported = [
-        f"multi-container artifact service={spec['service']!r} ({spec['source']})"
-        for spec in artifact_specs
-        if spec.get("service")
-    ]
+    unsupported = [item["reason"] for item in unsupported_features(data, directory)]
     verifier_timeout = int(verifier_meta.get("timeout_sec", 900))
-    resources = {
-        "cpus": env_meta.get("cpus"),
-        "memory_mb": env_meta.get("memory_mb"),
-    }
-    resources = {k: v for k, v in resources.items() if v is not None}
+    resources = _resources(env_meta)
+    verifier_env = verifier_meta.get("environment") or {}
+    verifier_resources = _resources(verifier_env) or resources
 
     verification = {
         "mode": "artifact",
@@ -198,9 +284,15 @@ def load_terminal_bench(task_dir: str | Path) -> tuple[Task, dict[str, Any]]:
             "workdir": workdir,
             "network": False,
             "timeout_seconds": verifier_timeout,
-            "resources": resources,
+            "resources": verifier_resources,
         },
     }
+    if image_dir is not None:
+        for role, section in (("agent", env_meta), ("verifier", verifier_env)):
+            if section.get("docker_image"):
+                verification[role].update(
+                    _prebuilt_spec(str(section["docker_image"]), role, Path(image_dir))
+                )
 
     license_name, license_field = _declared_license(data)
     metadata = {
@@ -236,4 +328,9 @@ def load_terminal_bench(task_dir: str | Path) -> tuple[Task, dict[str, Any]]:
         metadata=metadata,
         verification=verification,
     )
-    return task, _load_solution(directory)
+    gold = _load_solution(directory)
+    if image_dir is not None:
+        for holder, key in ((task.verification, "verify_command"), (gold, "gold_command")):
+            if holder.get(key):
+                holder[key] = _IMAGE_PATH + holder[key]
+    return task, gold

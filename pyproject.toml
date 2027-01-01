@@ -40,6 +40,7 @@ benchy = [
     "web/*.js",
     "web/*.css",
     "web/assets/*",
+    "benchmark_sources/*.json",
     "fixtures/demo_harness/*",
     "fixtures/harness_matrix/*",
     "suites/local-12/suite.json",
