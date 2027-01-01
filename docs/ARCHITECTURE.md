@@ -45,6 +45,18 @@
    hash-chained; the bundle is exported and verified.
 7. Reports (Markdown / JSON / HTML) are projections of the event log.
 
+## Killed verifiers and source filtering
+
+A verifier command that times out or is OOM-killed on every repeat is a
+reproducible `FAIL`; mixed with a pass it is `VERIFIER_UNSTABLE`. A Docker
+error, setup failure, revoked lease or sandbox destroyed from outside stays
+excluded.
+
+Source staging keeps code whose name mentions secrets or credentials
+(`secrets.py`, `secret_manager/`) unless it holds a literal credential. Other
+files under such names are treated as credential stores and omitted. Omitted
+names are logged and, during onboarding, recorded as a `source.excluded` step.
+
 ## Harness runtime images
 
 The benchmark agent image belongs to the task. The harness is installed into a
