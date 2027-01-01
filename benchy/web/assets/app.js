@@ -2595,7 +2595,7 @@ function setupRepoView() {
       <select id="setup-family">${[["terminal-bench", "Terminal-Bench"], ["swe-bench", "SWE-bench"], ["custom", "Custom suite"]].map(([value, label]) => `<option value="${value}" ${f.benchmarkFamily === value ? "selected" : ""}>${label}</option>`).join("")}</select>
       <div class="hint">A hint for the onboarding agent; deterministic gates decide what can run.</div>
     </div>
-    <div class="notice info">HTTPS and local paths are supported. <code class="code">http://</code> and <code class="code">git@</code> URLs are rejected by the API. Private repositories need a token-backed mirror in v2.</div>
+    <div class="notice info">Any GitHub link or <code class="code">owner/repo</code>, other HTTPS URLs, and local paths are supported. For a private repository, grant read access once with <code class="code">benchy repo-access grant owner/repo</code>.</div>
     ${setupActions(false)}
   </div>`;
 }
@@ -3069,8 +3069,7 @@ function validateSetupStep(step) {
   if (step === 1) {
     if (!f.repoUrl) error = "Repository URL or local path is required.";
     else if (f.repoUrl.startsWith("http://")) error = "Only https:// URLs are supported. Use https:// or a local path.";
-    else if (f.repoUrl.startsWith("git@")) error = "SSH repository URLs are not supported. Use https:// or a local path.";
-    else if (!/^(fixture:\/\/|https:\/\/|file:\/\/|\/|\.\/|\.\.\/|~\/)/.test(f.repoUrl)) error = "Use https://, fixture://, file://, or a local path beginning with /, ./, ../, or ~/.";
+    else if (!/^(fixture:\/\/|https:\/\/|file:\/\/|\/|\.\/|\.\.\/|~\/|git@github\.com:|ssh:\/\/git@(ssh\.)?github\.com|github\.com\/|[A-Za-z0-9][\w-]*\/[\w.-]+\/?$)/.test(f.repoUrl)) error = "Use a GitHub link or owner/repo, https://, fixture://, file://, or a local path beginning with /, ./, ../, or ~/.";
     else if (f.repoUrl.startsWith("fixture://") && !f.repoUrl.slice("fixture://".length).trim()) error = "Name the fixture, for example fixture://demo-harness.";
     else if ((f.subdir || "").startsWith("/") || (f.subdir || "").split("/").includes("..")) error = "Subdirectory must be relative and must not contain '..'.";
   } else if (step === 2) {

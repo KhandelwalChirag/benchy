@@ -24,6 +24,7 @@ from benchy.fake_model import FakeModel
 from benchy.gateway import Gateway, GatewayConfig
 from benchy.harness_budget import budget_from_manifest, has_floor
 from benchy.hashing import hash_tree, sha256_json
+from benchy.repo_access import source_tree_hash
 from benchy.states import FailureClass
 
 REQUIRED_GATES = (
@@ -297,7 +298,7 @@ class HarnessGateRunner:
             # no task mutation: the harness repo tree hash is unchanged
             started = time.time()
             try:
-                current_tree = hash_tree(Path(source.local_path))
+                current_tree = source_tree_hash(Path(source.local_path))
                 unchanged = current_tree == source.tree_hash or not source.tree_hash
                 detail = (
                     "task/verifier repository tree is unchanged"

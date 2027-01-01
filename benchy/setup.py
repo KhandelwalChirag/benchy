@@ -35,6 +35,7 @@ from benchy.domain import Budget, ModelEndpoint, ModelInfo, ModelRef
 from benchy.errors import BenchyError, Conflict, NotFound, ValidationError
 from benchy.hashing import now, now_at_least
 from benchy.ids import new_id
+from benchy.repo_access import RepoAccessRequired, parse_repo_link
 from benchy.states import (
     TERMINAL_RUN_STATES,
     TERMINAL_TRIAL_STATES,
@@ -1266,6 +1267,57 @@ class SetupService:
             )
             return self._public_session(self.store.get_setup_session(session_id))
 
+    # -- private repository access ----------------------------------------
+
+    def grant_repo_access(
+        self,
+        repo: str,
+        *,
+        method: str,
+        token: str = "",
+        token_env: str = "",
+        actor: str = "local",
+        **extra: Any,
+    ) -> dict[str, Any]:
+        """Save access to one repository and resume the setups waiting for it.
+
+        ``method="gh"`` means the user explicitly agreed, for this repository.
+        The result never contains a credential.
+        """
+        result = self.context.onboarding.repo_access.grant(
+            repo, method=method, token=token, token_env=token_env, **extra
+        )
+        result["resumed"] = self.resume_repo_access(result["repo"], actor=actor)
+        return result
+
+    def resume_repo_access(self, repo: str, *, actor: str = "local") -> list[str]:
+        """Retry setups waiting for ``repo`` once nothing else is missing."""
+        granted = {
+            item["repo"].lower()
+            for item in self.context.onboarding.repo_access.list_access()
+        } | {repo.lower()}
+        waiting: list[str] = []
+        cursor: Optional[str] = None
+        while True:
+            records = self.store.list_setup_sessions(None, limit=200, cursor=cursor)
+            for record in records:
+                error = record.get("error") or {}
+                fields = error.get("fields") or {}
+                needed = set(str(fields.get("repos", "")).lower().split(","))
+                if (
+                    record["status"] == "failed"
+                    and error.get("code") == RepoAccessRequired.code
+                    and repo.lower() in needed
+                    and needed <= granted
+                ):
+                    waiting.append(record["session_id"])
+            if len(records) < 200:
+                break
+            cursor = str(records[-1]["created_at"])
+        for session_id in waiting:
+            self.retry_session(session_id, reason="repository access granted", actor=actor)
+        return waiting
+
     def run_job(self, job_id: str) -> dict[str, Any]:
         """Execute one claimed setup job (called by the worker)."""
         job = self.store.get_setup_job(job_id)
@@ -1527,14 +1579,19 @@ class SetupService:
         repo_url = str(payload.get("repo_url") or "").strip()
         if not repo_url:
             raise ValidationError("repo_url is required", fields={"repo_url": "empty"})
+        # GitHub links in any form are stored as HTTPS; a URL carrying a
+        # credential is refused before the session is written.
+        link = parse_repo_link(repo_url)
+        if link is not None:
+            repo_url = link.url
         if repo_url.startswith("http://"):
             raise ValidationError(
                 "only HTTPS repository URLs are supported; use https:// or a local path",
                 fields={"repo_url": "http:// is not allowed"},
             )
-        if repo_url.startswith("git@"):
+        if repo_url.startswith(("git@", "ssh://")):
             raise ValidationError(
-                "SSH repository URLs are not supported; use https:// or a local path",
+                "SSH is only understood for github.com links; use https:// or a local path",
                 fields={"repo_url": "ssh is not allowed"},
             )
         if not (
