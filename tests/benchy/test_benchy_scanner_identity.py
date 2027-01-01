@@ -70,8 +70,11 @@ def test_readme_mention_does_not_select_the_recipe(tmp_path):
     assert "opencode" not in install
     assert "1.49.0" not in install
     assert manifest["metadata"]["install_pin"]["kind"] == "source-commit"
-    # The repo's own declared bin is the entrypoint.
-    assert manifest["entrypoint"]["command_template"].startswith("agent-canvas ")
+    # The repo's own declared bin is the entrypoint, resolved to the script the
+    # checkout provides (`npm install` never links the package's own bin onto
+    # PATH — the name alone was the source of one_task's exit 127).
+    template = manifest["entrypoint"]["command_template"]
+    assert template == "node {harness_dir}/bin/agent-canvas.mjs {instruction}"
     # The prose mention is recorded as an unused hint, with the winning signal.
     detection = manifest["metadata"]["detection"]
     assert detection["signal"] == "none"  # no supported harness is declared
@@ -331,3 +334,26 @@ def test_conflicting_declared_identities_name_the_conflict(tmp_path):
     assert payload["unsupported"] is True
     assert "aider" in payload["reason"]
     assert "opencode" in payload["reason"]
+
+
+def test_fork_keeping_the_opencode_bin_is_not_opencode(tmp_path):
+    """kilocode shape: an ``opencode`` executable under another package name."""
+    repo = _repo(
+        tmp_path / "kilocode",
+        {
+            "README.md": "# Kilo Code\n",
+            "package.json": '{"name":"@kilocode/kilo","private":true}',
+            "packages/opencode/package.json": (
+                '{"name":"@kilocode/cli","version":"7.0.0",'
+                '"bin":{"kilo":"./bin/kilo","opencode":"./bin/kilo"}}'
+            ),
+        },
+    )
+    repo_url = "https://github.com/Kilo-Org/kilocode"
+    inv = scan(repo, repo_url=repo_url)
+    payload = propose_manifest(inv, source_dict(repo_url=repo_url, commit="a" * 40))
+
+    assert inv.harness_family == "generic"
+    # Generic may still refuse (no root bin), but never with the OpenCode pin.
+    assert "opencode-ai" not in str(payload.get("reason", ""))
+    assert "opencode-ai" not in str((payload.get("manifest") or {}).get("install"))

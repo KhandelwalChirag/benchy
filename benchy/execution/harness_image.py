@@ -326,6 +326,28 @@ def _pypi_install_command(
     )
 
 
+# npm scripts the recipe may run after ``npm install`` to produce a bin target.
+NODE_BUILD_SCRIPTS = ("build", "bundle", "compile")
+
+
+def install_command_with_build(manifest: Mapping[str, Any]) -> str:
+    """``install.command`` plus the build step ``metadata.install_build`` names.
+
+    A manifest command may not chain, so the build is declared as data and
+    composed here.  Only the script *name* is read, and only from
+    ``NODE_BUILD_SCRIPTS``: a manifest cannot smuggle a command through it.
+    The onboarding gate, the derived harness image and the trial-time install
+    all call this, so they run the same thing.
+    """
+    install = dict(manifest.get("install") or {})
+    command = str(install.get("command") or "")
+    build = _manifest_metadata(manifest).get("install_build")
+    if str(install.get("kind") or "") != "npm" or not command or not isinstance(build, Mapping):
+        return command
+    script = str(build.get("script") or "")
+    return f"{command} && npm run {script}" if script in NODE_BUILD_SCRIPTS else command
+
+
 def _pythonize(command: str) -> str:
     """Use the chosen interpreter rather than assuming ``python`` exists."""
     return command.replace("python -m pip", '"$PY" -m pip')
@@ -447,8 +469,15 @@ def plan_harness_install(
         )
 
     # Generic command manifest: copy the source only when the command installs
-    # the current directory (otherwise the source would not be used).
-    needs_source = bool(re.search(r"(?:^|\s)(?:\.|install\s+\.)(?:\s|$)", command))
+    # the current directory or the entrypoint runs a file from the harness tree
+    # (otherwise the source would not be used).
+    template = str((manifest.get("entrypoint") or {}).get("command_template") or "")
+    needs_source = bool(
+        re.search(r"(?:^|\s)(?:\.|install\s+\.)(?:\s|$)", command)
+        or "{harness_dir}/" in template
+        or "/opt/benchy-harness/" in template
+    )
+    command = install_command_with_build(manifest)
     setup = _source_setup(manifest) if needs_source else ""
     prepared_command = _pythonize(command)
     if kind == "pip" or re.search(r"\b(?:python3?|pip)\b", prepared_command):

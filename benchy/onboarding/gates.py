@@ -18,8 +18,15 @@ from benchy.config import Settings
 from benchy.domain import GateCheck, ModelRef, SourceRepo, TaskDef
 from benchy.artifacts import ArtifactStore
 from benchy.errors import Conflict
-from benchy.execution.base import LocalGroup, SandboxError, build_fsdiff, snapshot_tree
+from benchy.execution.base import (
+    HARNESS_TREE_PATH,
+    LocalGroup,
+    SandboxError,
+    build_fsdiff,
+    snapshot_tree,
+)
 from benchy.execution.factory import GroupManager
+from benchy.execution.harness_image import install_command_with_build
 from benchy.fake_model import FakeModel
 from benchy.gateway import Gateway, GatewayConfig
 from benchy.harness_budget import budget_from_manifest, has_floor
@@ -37,6 +44,59 @@ REQUIRED_GATES = (
     "no_task_mutation",
     "resources_declared",
 )
+
+# Interpreters whose first argument is the program actually executed.  A
+# template such as ``node bin/tool.mjs {instruction}`` names a file inside the
+# harness tree, not a PATH lookup, and the install gate must prove that file
+# exists; ``aider --message …`` names a binary the install step has to put on
+# PATH.  A path under the harness tree (``{harness_dir}/…`` or
+# ``/opt/benchy-harness/…``) is checked too.  Templates this check cannot
+# resolve (another leading placeholder, a flag, an absolute path outside the
+# harness tree) return ``None`` and are skipped.
+_ENTRYPOINT_INTERPRETERS = frozenset(
+    {
+        "python", "python3", "node", "nodejs", "deno", "bun", "uv", "uvx",
+        "sh", "bash", "env",
+    }
+)
+_SCRIPT_SUFFIXES = (".js", ".mjs", ".cjs", ".py", ".sh")
+
+
+def _entrypoint_requirement(template: str) -> Optional[tuple[str, str]]:
+    """``("binary", name)`` / ``("file", path)`` the install step must provide."""
+    try:
+        tokens = shlex.split(template)
+    except ValueError:
+        return None
+    if not tokens:
+        return None
+    tokens = [
+        HARNESS_TREE_PATH + token[len("{harness_dir}") :]
+        if token.startswith("{harness_dir}/")
+        else token
+        for token in tokens
+    ]
+    first, rest = tokens[0], tokens[1:]
+    in_tree = HARNESS_TREE_PATH + "/"
+    if "{" in first or "$" in first:
+        return None
+    if first in _ENTRYPOINT_INTERPRETERS or first.startswith("python3"):
+        if not rest or "{" in rest[0] or rest[0].startswith("-"):
+            return None
+        candidate = rest[0]
+        if candidate.startswith(in_tree):
+            return ("file", candidate)
+        if candidate.startswith("/"):
+            # Any other absolute path is outside the tree the install command owns.
+            return None
+        if "/" in candidate or candidate.endswith(_SCRIPT_SUFFIXES):
+            return ("file", candidate)
+        return None
+    if first.startswith(in_tree):
+        return ("file", first)
+    if "/" in first:
+        return None if first.startswith("/") else ("file", first)
+    return ("binary", first)
 
 
 @dataclass
@@ -175,7 +235,13 @@ class HarnessGateRunner:
             install_output = ""
             try:
                 install_output = self._install(agent_group, manifest)
-                install_ok = True
+                install_ok, provision_detail = self._entrypoint_provided(agent_group, manifest)
+                if provision_detail:
+                    install_output = (
+                        f"{install_output}\n{provision_detail}".strip()
+                        if install_output
+                        else provision_detail
+                    )
             except Exception as exc:
                 install_ok = False
                 install_output = f"install failed: {exc}"
@@ -335,6 +401,52 @@ class HarnessGateRunner:
 
     # -- helpers ----------------------------------------------------------
 
+    def _entrypoint_provided(self, group: Any, manifest: dict[str, Any]) -> tuple[bool, str]:
+        """Does the install step provide the program the entrypoint names?
+
+        A gate report that says install passed and then one_task exited 127 has
+        attributed the failure to the wrong step: the entrypoint named a program
+        nothing installed (``agent-canvas`` and ``gemini`` were never put on
+        PATH).  The install gate owns this tie, so every recipe — scanner- or
+        assistant-authored — is checked here, once, before a smoke run.
+
+        Returns ``(ok, detail)``; ``detail`` is empty when the template names no
+        program this check can resolve.
+        """
+        entry = manifest.get("entrypoint") or {}
+        requirement = _entrypoint_requirement(str(entry.get("command_template") or ""))
+        if requirement is None:
+            return True, ""
+        kind, value = requirement
+        workdir = str(entry.get("workdir") or "/opt/benchy-harness")
+        cwd = group.map_path(workdir) if isinstance(group, LocalGroup) else workdir
+        target = value
+        if isinstance(group, LocalGroup) and value.startswith(HARNESS_TREE_PATH + "/"):
+            target = str(group.map_path(value))
+        command = (
+            f"test -f {shlex.quote(target)}"
+            if kind == "file"
+            else f"command -v {shlex.quote(value)}"
+        )
+        try:
+            result = group.exec(command, cwd=cwd, timeout=60, env={}, stdin_closed=True)
+        except Exception as exc:  # noqa: BLE001 - a probe failure is a gate failure
+            return False, f"entrypoint check could not run: {type(exc).__name__}: {exc}"
+        if result.ok:
+            return True, f"entrypoint {kind} {value!r} is provided by the install step"
+        if kind == "file":
+            return False, (
+                f"install completed but the entrypoint file {value!r} is missing "
+                f"under {workdir}: entrypoint.command_template names it and "
+                "install.command does not create it — add the build/link step that "
+                "produces it, or point the entrypoint at what the install provides"
+            )
+        return False, (
+            f"install completed but the entrypoint binary {value!r} is not on PATH: "
+            "entrypoint.command_template names it and install.command never "
+            "installs or links it — make the install step provide that executable"
+        )
+
     @staticmethod
     def _probe_image(manifest: dict[str, Any]) -> str:
         metadata = manifest.get("metadata") or {}
@@ -356,7 +468,7 @@ class HarnessGateRunner:
     def _install(self, group: Any, manifest: dict[str, Any]) -> str:
         install = manifest.get("install") or {}
         kind = str(install.get("kind") or "none")
-        command = str(install.get("command") or "")
+        command = install_command_with_build(manifest)
         if kind == "none" or not command:
             return "no install command (kind=none)"
         if self.driver == "process" and kind in {"pip", "npm"}:

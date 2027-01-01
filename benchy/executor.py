@@ -55,7 +55,7 @@ from benchy.execution.base import (
     snapshot_tree,
 )
 from benchy.execution.factory import GroupManager
-from benchy.execution.harness_image import HarnessImageError
+from benchy.execution.harness_image import HarnessImageError, install_command_with_build
 from benchy.fake_model import FakeModel
 from benchy.gateway import Gateway, GatewayConfig
 from benchy.harness_budget import bound_for_manifest, setup_budget_evidence
@@ -709,6 +709,7 @@ class TrialExecutor:
         )
         metadata = manifest.manifest.get("metadata") or {}
         pin = metadata.get("install_pin") or {}
+        command = install_command_with_build(manifest.manifest)
         if kind == "pip" and pin.get("kind") == "source-commit":
             # Aider's setuptools-scm file list is derived from git. The harness
             # copy deliberately excludes .git; create a local commit so package
