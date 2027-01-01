@@ -43,6 +43,7 @@ const MIN_LEN = 24;     // shortest visible blade
 const SPAN = 80;        // extra length for the longest trial
 const LIFT = 14;        // excluded blades float this far off the hub
 const MAX_STEP = 26;    // 24 degrees of blade and 2 of air, so few trials stay slim
+const PACKED = 150;       // past this, blades are hairlines: longer, wider and brighter
 const LABELLED = 6;     // up to this many blades are named outside the dial
 const SIZE = 424;       // dial width in drawing units
 const CALLOUT_SIZE = 660; // dial plus the column of names beside it
@@ -81,7 +82,8 @@ export function rotorLayout(trials, runningFor = () => 0) {
   const labelled = n > 0 && n <= LABELLED;
   const gap = outside.length && inside.length ? Math.max(9, Math.min(14, 360 / n)) : 0;
   const step = n ? Math.min(MAX_STEP, (360 - 2 * gap) / n) : 0;
-  const pad = Math.min(step * 0.2, 2);
+  const packed = n > PACKED;
+  const pad = Math.min(step * (packed ? 0.1 : 0.2), 2);
   // Few blades sit on the right, beside their names; many start at the top.
   const base = labelled ? 90 - (n * step + gap) / 2 : gap / 2;
   const seconds = (trial) => Number(trial.duration_s || 0) || (trialKind(trial) === "running" ? Number(runningFor(trial) || 0) : 0);
@@ -91,7 +93,7 @@ export function rotorLayout(trials, runningFor = () => 0) {
     const out = OUTSIDE.has(kind);
     const start = base + index * step + (out && inside.length ? gap : 0);
     const inner = HUB + (out ? LIFT : 0);
-    const length = MIN_LEN + (longest ? SPAN * seconds(trial) / longest : 0);
+    const length = (packed ? MIN_LEN * 2 : MIN_LEN) + (longest ? (packed ? SPAN - MIN_LEN : SPAN) * seconds(trial) / longest : 0);
     return { trial, kind, inner, outer: inner + length, a0: start + pad / 2, a1: start + step - pad / 2 };
   });
   return { blades, inside: inside.length, outside: outside.length, longest, labelled };
@@ -199,7 +201,7 @@ export function rotor(trials, opts = {}) {
     <thead><tr><th>Task</th><th>Model</th><th>Result</th><th>Duration</th><th>Attempts</th><th>Cost</th></tr></thead>
     <tbody>${blades.map(({ trial }) => { const info = describe(trial); return `<tr><td>${esc(trial.task_id)}</td><td>${esc(trial.model_id)}</td><td>${esc(info.result)}</td><td>${esc(info.duration)}</td><td>${esc(info.attempts)}</td><td>${esc(info.cost)}</td></tr>`; }).join("")}</tbody></table></div>` : "";
 
-  return `<figure class="rotor${labelled ? " labelled" : ""}${blades.length > 120 ? " dense" : ""}" data-rotor data-blades="${blades.length}" data-scored-set="${inside}" data-outside="${outside}">
+  return `<figure class="rotor${labelled ? " labelled" : ""}${blades.length > 120 ? " dense" : ""}${blades.length > PACKED ? " packed" : ""}" data-rotor data-blades="${blades.length}" data-scored-set="${inside}" data-outside="${outside}">
     <div class="rotor-plot">${svg}</div>
     ${keys}
     <div class="rotor-foot">${blades.length ? legend(counts) : ""}<div class="rotor-tip" role="status" hidden></div></div>

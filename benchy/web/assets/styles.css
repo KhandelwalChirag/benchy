@@ -450,6 +450,13 @@ tr[data-agent] { cursor: pointer; }
 .rotor.dense .tip { fill-opacity: 0.3; }
 .rotor.dense .excluded .body { fill-opacity: 0.9; }
 .rotor.dense .queued .body { stroke: var(--tone); stroke-width: 0.5; }
+/* hundreds of trials: solid colour and a bigger dial, so each one still reads */
+.rotor.packed .rotor-plot { max-width: calc(var(--dial, 440px) * 1.18); }
+.rotor.packed .body { fill-opacity: 0.62; }
+.rotor.packed .tip { fill-opacity: 0.75; }
+.rotor.packed .edge { stroke-width: 3; }
+.rotor.packed .glow path { opacity: 0.85; }
+.rotor.packed .excluded .body { fill-opacity: 1; }
 .rotor .blade.near .body, .rotor .blade:focus-visible .body { fill-opacity: 0.4; stroke: var(--text); stroke-opacity: 1; stroke-width: 1.5; stroke-dasharray: none; }
 .rotor .blade.excluded.near .body, .rotor .blade.excluded:focus-visible .body { fill-opacity: 1; }
 .rotor .blade:focus-visible .focus-arc { stroke: var(--text); }
