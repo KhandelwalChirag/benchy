@@ -172,9 +172,8 @@ class TrialExecutor:
         trial = claim.trial
         lease = claim.lease
         run = self.store.get_run(trial.run_id)
-        if run.status is RunStatus.PAUSED:
-            self._release(claim)
-            return None
+        # A claim made before a pause still runs: releasing it here would
+        # strand the trial in PROVISIONING, and pause only stops new claims.
         if run.status is RunStatus.CANCELLED:
             self._release(claim)
             return self.store.get_trial(trial.trial_id)
@@ -526,21 +525,28 @@ class TrialExecutor:
                 })
                 raise SandboxOOM("planted OOM killed the agent sandbox")
 
-            if self.groups.driver == "process" and self.settings.runtime in {"simulated", "auto", "process"}:
-                # The fixture runtime is explicitly deterministic; real harness
-                # runs use the process/docker path below.
-                if self._is_simulated(task, run):
-                    self._run_simulated_agent(agent_group, gateway, task, trial, run, model, attempt)
+            try:
+                if self.groups.driver == "process" and self.settings.runtime in {"simulated", "auto", "process"}:
+                    # The fixture runtime is explicitly deterministic; real harness
+                    # runs use the process/docker path below.
+                    if self._is_simulated(task, run):
+                        self._run_simulated_agent(agent_group, gateway, task, trial, run, model, attempt)
+                    else:
+                        self._run_process_agent(
+                            agent_group, gateway, manifest, task, trial, run, model,
+                            timeout_s=timeout.effective_s,
+                        )
                 else:
                     self._run_process_agent(
                         agent_group, gateway, manifest, task, trial, run, model,
                         timeout_s=timeout.effective_s,
                     )
-            else:
-                self._run_process_agent(
-                    agent_group, gateway, manifest, task, trial, run, model,
-                    timeout_s=timeout.effective_s,
-                )
+            except (InfraFailure, SandboxError, SandboxOOM, SandboxTimeout):
+                # A refused model call explains the crash: exclude, never retry.
+                self._raise_for_refusals(gateway)
+                raise
+            # An agent that shrugged off a refusal must not be scored.
+            self._raise_for_refusals(gateway)
 
             gateway.stop()
             gateway = None
@@ -681,6 +687,19 @@ class TrialExecutor:
                 self._safe_destroy(claim, agent_group)
 
     # -- agent paths ------------------------------------------------------
+
+    @staticmethod
+    def _raise_for_refusals(gateway: Gateway) -> None:
+        """Turn a refusal seen by this attempt into an exclusion, never a score."""
+        if gateway.stats.budget_exceeded:
+            raise BudgetStop(gateway.stats.budget_reason)
+        if gateway.stats.unsupported_reason:
+            raise InfraFailure(
+                FailureClass.INFRA_ENV,
+                f"the harness needs an API request the gateway cannot bound: "
+                f"{gateway.stats.unsupported_reason}",
+                retryable=False,
+            )
 
     def _is_simulated(self, task: TaskDef, run: Run) -> bool:
         if self.settings.runtime == "simulated":
@@ -1229,6 +1248,7 @@ class TrialExecutor:
                     self.store, run.run_id, trial.trial_id,
                     self._fence_for(trial.trial_id, trial.attempts),
                 ),
+                budget_wait_s=GatewayConfig.timeout_s,
             )
         )
         gateway.start()

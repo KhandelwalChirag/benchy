@@ -283,6 +283,11 @@ benchy run retry <run_id> --trial-id <trial_id> --reason "verifier rerun"
 benchy run cancel <run_id> --reason "operator stop"
 ```
 
+Pause stops new trials from being claimed. Trials already holding a live lease
+finish normally, still bound by the run budget; cancel cuts their model access
+at once. A trial refused model access by the budget is excluded as
+`BUDGET_EXHAUSTED`, never scored.
+
 Without the API, the equivalent pause/resume/cancel is a durable status write;
 prefer the CLI so the event and actor are recorded.
 
