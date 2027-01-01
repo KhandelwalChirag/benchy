@@ -7,7 +7,7 @@
 
 Overview and the run summary are built around one radial instrument. Each blade
 is one trial, ordered by task. Blade length shows duration, and colour plus a
-distinct shape shows the result: solid for passed, a detached cap for failed,
+distinct shape shows the result: a lit outer edge for passed, plus a detached cap for failed,
 dashed for running, outline for not finished. Excluded (hatched) and
 verifier-unstable (broken) blades sit apart under a "not scored" arc, outside
 the denominator. Hover or focus a blade for task, result, duration, attempts and
@@ -18,13 +18,15 @@ Other graphs appear only when the API has the data: sorted trial durations
 (Trials), a timeline of setup, agent and verification phases (Timeline), spend
 and token use against the run's caps with reservations shown separately, pass
 rate across three or more runs of the same benchmark version (Overview), and
-paired pass rates per task (Compare).
+per-task results grouped by which run did better, or paired pass rates when tasks
+have several trials (Compare). Runs with six trials or fewer name each blade
+beside the dial.
 
 Motion follows events: blades grow once when a run first loads and flash when a
 trial starts or resolves; only running blades keep moving. Reduced motion turns
 all of it off. The console loads no third-party JavaScript; the
 [third-party notices](../benchy/web/assets/vendor/NOTICE.txt) cover the vendored
-files. The screenshots below predate this layout.
+files.
 
 | | |
 |---|---|
@@ -32,8 +34,6 @@ files. The screenshots below predate this layout.
 | **Home** — recent runs, worker status, recommended slots, and the fixture demo. | **Guided setup** — repository, benchmark, model, assistant, review, task rows, and concurrency. |
 | ![Run console](benchy/images/guided-run.png) | ![Evidence](benchy/images/guided-evidence.png) |
 | **Run console** — status, score, exclusions, retries, spend, Guardian/issues, system health, live tabs. | **Evidence** — bundle verification, digest, content-addressed artifacts, and hashes. |
-
-![Guided setup: review, async onboarding phases, completed run, verified evidence](benchy/images/guided-setup-flow.gif)
 
 The walkthrough that produces those screens is
 [`QUICKSTART.md`](QUICKSTART.md) §4.
