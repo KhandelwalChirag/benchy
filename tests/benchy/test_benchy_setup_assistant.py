@@ -11,8 +11,14 @@ from pathlib import Path
 import pytest
 
 from benchy.domain import GateCheck
+from benchy.kernel.contracts.harness import INSTALL_KINDS
 from benchy.onboarding.agent import (
+    HARNESS_SOURCE_DIR,
+    MAX_COMMAND_ROUNDS,
+    MAX_COMMANDS_PER_ROUND,
     MAX_REPAIR_ITERATIONS,
+    SAFE_COMMAND_PREFIXES,
+    SHELL_METACHARACTERS,
     AgentBudgets,
     AgentSpec,
     OnboardingAgent,
@@ -601,26 +607,147 @@ def test_assistant_can_run_one_safe_command_round_before_proposing(tmp_path):
     assert outcome.report["assistant"]["attempts"] == 2
 
 
-def test_assistant_denied_command_falls_back_to_deterministic(tmp_path):
-    inventory, source, baseline = _baseline(tmp_path)
-    fake = FakeAssistant([{"commands": ["rm -rf /"]}])
+def _probe_agent(inventory, source, fake, **kwargs):
     agent = OnboardingAgent(
         inventory=inventory,
         source=source,
         assistant=fake,
         assistant_info=fake.describe(),
         gate_runner=lambda manifest: _gate_outcome(True),
+        **kwargs,
     )
+    executed: list[str] = []
+    shell = agent.tools.shell
+
+    def spy(command, timeout=30):
+        result = shell(command, timeout)
+        executed.append(command)
+        return result
+
+    agent.tools.shell = spy
+    return agent, executed
+
+
+def test_denied_command_is_reported_to_the_assistant_not_executed(tmp_path):
+    inventory, source, baseline = _baseline(tmp_path)
+    marker = Path(inventory.root) / "README.md"
+    draft = deepcopy(baseline["manifest"])
+    draft["name"] = "after-denial"
+    fake = FakeAssistant(
+        [
+            {"commands": [f"rm {marker}", "python --version"]},
+            {"manifest": draft},
+        ]
+    )
+    agent, executed = _probe_agent(inventory, source, fake)
     outcome = agent.run()
 
+    assert marker.exists()
+    assert executed == []  # neither the refused command nor the rest of the round
+    assert outcome.proposal.payload["manifest"]["name"] == "after-denial"
+    assert outcome.report["assistant"]["fallback"] == ""
+    follow_up = fake.requests[1].prompt
+    assert "was refused and not run: command denied by policy: 'rm '" in follow_up
+    assert '"denied": "command denied by policy' in follow_up
+    denial = [step for step in outcome.steps if step.name == "probe.denied"]
+    assert len(denial) == 1 and denial[0].status == "error"
+    assert "denied by policy" in denial[0].output["reason"]
+    assert [step.status for step in outcome.steps if step.name == "shell.run"] == ["error"]
+    # Both turns are recorded and billed.
+    turns = [step for step in outcome.steps if step.kind == "assistant"]
+    assert len(turns) == 2
+    assert outcome.prompt_tokens == sum(step.prompt_tokens for step in turns)
+    assert outcome.completion_tokens == 100
+
+
+def test_extra_command_round_gets_one_chance_to_return_a_manifest(tmp_path):
+    inventory, source, baseline = _baseline(tmp_path)
+    fake = FakeAssistant(
+        [
+            {"commands": ["python --version"]},
+            {"commands": ["which aider"]},
+            {"manifest": deepcopy(baseline["manifest"])},
+        ]
+    )
+    agent, executed = _probe_agent(inventory, source, fake)
+    outcome = agent.run()
+
+    assert executed == ["python --version"]
+    assert len(fake.requests) == 3
+    assert "COMMAND REQUEST REFUSED" in fake.requests[2].prompt
+    assert outcome.report["assistant"]["fallback"] == ""
+    assert any(step.name == "probe.round_refused" for step in outcome.steps)
+    assert len([step for step in outcome.steps if step.kind == "assistant"]) == 3
+
+
+def test_repeated_denied_commands_end_in_the_fallback(tmp_path):
+    inventory, source, baseline = _baseline(tmp_path)
+    fake = FakeAssistant([{"commands": ["rm -rf /"]} for _ in range(10)])
+    agent, executed = _probe_agent(inventory, source, fake)
+    outcome = agent.run()
+
+    assert executed == []
+    assert len(fake.requests) == 3  # round, one refused request, then stop
     assert outcome.status is AgentRunStatus.SUCCEEDED
-    assert outcome.proposal is not None
     assert outcome.proposal.payload["manifest"]["manifest_id"] == baseline["manifest"]["manifest_id"]
-    assert "denied" in outcome.report["assistant"]["fallback"].lower()
-    # The proposal is the deterministic baseline, and the denied command was
-    # recorded as a tool error rather than executed.
-    tool_steps = [step for step in outcome.steps if step.name == "shell.run"]
-    assert tool_steps and tool_steps[0].status == "error"
+    fallback = outcome.report["assistant"]["fallback"].lower()
+    assert "more than one command round" in fallback and "denied" in fallback
+    assert len([step for step in outcome.steps if step.name == "shell.run"]) == 1
+    assert any(step.name == "assistant.fallback" for step in outcome.steps)
+    assert outcome.prompt_tokens > 0 and outcome.completion_tokens == 150
+
+
+def test_prompt_states_the_probe_rules_the_check_uses(tmp_path):
+    inventory, source, baseline = _baseline(tmp_path)
+    fake = FakeAssistant([{"manifest": deepcopy(baseline["manifest"])}])
+    agent, _ = _probe_agent(inventory, source, fake)
+    agent.run()
+
+    prompt = fake.requests[0].prompt
+    assert all(json.dumps(prefix) in prompt for prefix in SAFE_COMMAND_PREFIXES)
+    assert " ".join(json.dumps(token) for token in SHELL_METACHARACTERS) in prompt
+    assert f"At most {MAX_COMMAND_ROUNDS} command round" in prompt
+    assert f"at most {MAX_COMMANDS_PER_ROUND} read-only commands" in prompt
+
+
+def test_prompt_states_the_manifest_format_without_a_baseline(tmp_path):
+    inventory, source, _ = _baseline(tmp_path)
+    fake = FakeAssistant([])
+    agent, _executed = _probe_agent(inventory, source, fake)
+    prompt = agent._assistant_prompt(
+        baseline={"unsupported": True, "reason": "no entrypoint"},
+        attempt=0,
+        prior_manifest=None,
+        failures=[],
+        validation_errors=[],
+        observations=[],
+    )
+
+    assert "one of " + "|".join(sorted(INSTALL_KINDS)) in prompt
+    for required in (
+        "name (str, required)",
+        "version (str, required)",
+        "command_template (str, required)",
+        "base_url_env (str, required)",
+        "memory_mb (int, required)",
+    ):
+        assert required in prompt
+
+
+@pytest.mark.parametrize("workdir", ["/workspace", "/opt/benchy-harness/sub", None])
+def test_assistant_cannot_move_the_install_away_from_the_source(tmp_path, workdir):
+    inventory, source, baseline = _baseline(tmp_path)
+    draft = deepcopy(baseline["manifest"])
+    if workdir is None:
+        del draft["install"]["workdir"]
+    else:
+        draft["install"]["workdir"] = workdir
+    agent, _ = _probe_agent(inventory, source, FakeAssistant([]))
+    # No baseline: an omitted workdir would take the contract default.
+    manifest, errors = agent._normalize_manifest(draft, {"unsupported": True})
+
+    assert errors == []
+    assert manifest["install"]["workdir"] == HARNESS_SOURCE_DIR
 
 
 def _fallback_scan(

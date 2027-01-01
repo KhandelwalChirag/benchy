@@ -58,7 +58,12 @@ from benchy.onboarding.overlay import (
     store_overlay,
     write_overlay_file,
 )
-from benchy.onboarding.rules import benchmark_rules, harness_rules, rules_context
+from benchy.onboarding.rules import (
+    benchmark_rules,
+    harness_rules,
+    manifest_format_prompt,
+    rules_context,
+)
 from benchy.onboarding.scanner import Inventory, probe_base_image, propose_manifest
 from benchy.states import AgentRunStatus
 
@@ -171,6 +176,15 @@ HTTP_ALLOWLIST = (
 # manifest. One round is enough; more would be an unbounded exploration loop.
 MAX_COMMAND_ROUNDS = 1
 MAX_COMMANDS_PER_ROUND = 5
+# Refused anywhere in a probe command. ``ProbeTools.shell`` checks this tuple and
+# the setup prompt quotes it, so the stated rules cannot drift from the check.
+SHELL_METACHARACTERS = (">", "<", "|", ";", "&&", "||", "$(", "`", "\n")
+# ``ToolPolicyError.code`` of a probe command refused before execution.
+_SHELL_DENIED = "shell.denied"
+# Where the runtime places the harness source in the probe and harness image.
+# ``install.workdir`` is runtime-controlled: a draft must not move the install
+# away from the source it installs.
+HARNESS_SOURCE_DIR = "/opt/benchy-harness"
 MAX_REPAIR_ITERATIONS = 2
 # E2c: one log entry quotes a failure detail; the classifier already redacts
 # and bounds what it stores, so the audit trail quotes a shorter excerpt.
@@ -421,17 +435,21 @@ class ProbeTools:
     def shell(self, command: str, timeout: int = 30) -> dict[str, Any]:
         stripped = command.strip()
         if not stripped:
-            raise ToolPolicyError("empty command")
+            raise ToolPolicyError("empty command", code=_SHELL_DENIED)
         lowered = stripped.lower()
         for pattern in DENIED_PATTERNS:
             if pattern in lowered:
-                raise ToolPolicyError(f"command denied by policy: {pattern!r}")
-        if any(token in stripped for token in (">", "<", "|", ";", "&&", "||", "$(", "`", "\n")):
-            raise ToolPolicyError("shell metacharacters and command chaining are denied in the probe")
+                raise ToolPolicyError(f"command denied by policy: {pattern!r}", code=_SHELL_DENIED)
+        if any(token in stripped for token in SHELL_METACHARACTERS):
+            raise ToolPolicyError(
+                "shell metacharacters and command chaining are denied in the probe",
+                code=_SHELL_DENIED,
+            )
         if not any(stripped == prefix or stripped.startswith(prefix + " ") or stripped.startswith(prefix)
                    for prefix in SAFE_COMMAND_PREFIXES):
             raise ToolPolicyError(
-                "command is not on the allowlist; the onboarding probe is deny-by-default"
+                "command is not on the allowlist; the onboarding probe is deny-by-default",
+                code=_SHELL_DENIED,
             )
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -550,6 +568,8 @@ class OnboardingAgent:
         self._assistant_trace: list[dict[str, Any]] = []
         self._gate_attempts: list[dict[str, Any]] = []
         self._command_rounds = 0
+        # One refused extra round per run may still answer with a manifest.
+        self._extra_round_refused = False
         # E2c: the bounded repair loop's state (§3.1/§3.4).
         self._repair_log: list[dict[str, Any]] = []
         self._last_failures: list[dict[str, Any]] = []
@@ -897,13 +917,41 @@ class OnboardingAgent:
             commands = parsed.get("commands")
             if commands and not parsed.get("manifest"):
                 if self._command_rounds >= MAX_COMMAND_ROUNDS:
-                    return self._fallback(baseline, "assistant requested more than one command round")
+                    denied = next(
+                        (item["denied"] for item in observations if "denied" in item), ""
+                    )
+                    if self._extra_round_refused:
+                        return self._fallback(
+                            baseline,
+                            "assistant requested more than one command round"
+                            + (f" after a denied probe command: {denied}" if denied else ""),
+                        )
+                    self._extra_round_refused = True
+                    self._record(
+                        "decision",
+                        "probe.round_refused",
+                        output={
+                            "reason": "only one command round is allowed; nothing was executed",
+                            "commands_sha256": sha256_json(commands),
+                        },
+                        status="error",
+                    )
+                    # Appended, not rebuilt: the repair context stays intact.
+                    prompt += (
+                        "\n\nCOMMAND REQUEST REFUSED\n"
+                        "The command round is used up, so none of those commands were run.\n"
+                        "Return the manifest (or unsupported) now. Another command request\n"
+                        "ends this setup attempt."
+                    )
+                    continue
                 self._command_rounds += 1
                 try:
                     observations = self._run_assistant_commands(commands)
                 except ToolPolicyError as exc:
+                    # Not a refused command (those are observations): a malformed
+                    # request, a timeout or the repeated-call stop.
                     return self._fallback(
-                        baseline, f"assistant proposed a denied probe command: {exc}"
+                        baseline, f"assistant probe commands were rejected: {exc}"
                     )
                 prompt = self._assistant_prompt(
                     baseline=baseline,
@@ -1237,6 +1285,21 @@ class OnboardingAgent:
             )
         lines.extend(
             [
+                manifest_format_prompt(),
+                f"- install.command runs in {HARNESS_SOURCE_DIR}, the root of the copied source;",
+                "  Benchy sets install.workdir to that directory and ignores any other value.",
+                "- headless.tty must be false and artifacts.collect must not be empty.",
+                "",
+                "PROBE COMMAND RULES",
+                f"- At most {MAX_COMMAND_ROUNDS} command round per setup attempt, of at most "
+                f"{MAX_COMMANDS_PER_ROUND} read-only commands.",
+                "- A command is refused (not run) unless it starts with one of: "
+                + ", ".join(json.dumps(prefix) for prefix in SAFE_COMMAND_PREFIXES),
+                "- A command is refused if it contains any of these: "
+                + " ".join(json.dumps(token) for token in SHELL_METACHARACTERS),
+                "- Commands naming secrets, system paths, network or container tools are also refused.",
+                "- The first refused command ends the round; the commands after it are not run.",
+                "",
                 "BENCHMARK RULES",
                 context["benchmark_prompt"],
                 "",
@@ -1248,13 +1311,22 @@ class OnboardingAgent:
                 "",
                 'Return exactly one JSON object of the form {"manifest": {...}, "confidence": 0-1,',
                 '"unresolved": [...], "rationale": "..."} or {"unsupported": true, "reason": "..."}.',
-                'You may return {"commands": ["safe read-only command", ...]} once before the manifest.',
+                'You may return {"commands": ["safe read-only command", ...]} once before the manifest,',
+                "following the PROBE COMMAND RULES.",
                 'On a repair round you may also return "overlay": [{"path": "...", "content": "..."}]',
                 "to repair a setup defect.",
                 "Do not include markdown fences, commentary, or a manifest id/content hash/status;",
                 "Benchy assigns identity and only gates/freeze can set status.",
             ]
         )
+        if self._command_rounds >= MAX_COMMAND_ROUNDS:
+            lines.extend(["", "The command round is used up: do not request commands again."])
+            for item in observations:
+                if "denied" in item:
+                    lines.append(
+                        f"A probe command was refused and not run: {item['denied']}. "
+                        "Return the manifest using what you have."
+                    )
         if attempt:
             lines.extend(
                 [
@@ -1273,7 +1345,20 @@ class OnboardingAgent:
         for command in commands[:MAX_COMMANDS_PER_ROUND]:
             if not isinstance(command, str):
                 raise ToolPolicyError("assistant command must be a string")
-            result = self.call("shell.run", command=command)
+            try:
+                result = self.call("shell.run", command=command)
+            except ToolPolicyError as exc:
+                if exc.code != _SHELL_DENIED:
+                    raise
+                self._record(
+                    "decision",
+                    "probe.denied",
+                    output={"reason": str(exc), "command_sha256": sha256_text(command)},
+                    status="error",
+                )
+                observations.append({"command": redact_secrets(command), "denied": str(exc)})
+                # The rest of the round is not run.
+                break
             observations.append(
                 {
                     "command": command,
@@ -1525,6 +1610,18 @@ class OnboardingAgent:
         for key in ("manifest_id", "content_hash", "status", "frozen_at", "created_at"):
             merged.pop(key, None)
         merged["source"] = dict(self.source)
+        install = merged.get("install")
+        if isinstance(install, dict) and install.get("kind") != "none":
+            if install.get("workdir") not in (None, HARNESS_SOURCE_DIR):
+                self._record(
+                    "decision",
+                    "manifest.workdir_overridden",
+                    output={
+                        "drafted": redact_secrets(str(install.get("workdir")))[:200],
+                        "used": HARNESS_SOURCE_DIR,
+                    },
+                )
+            merged["install"] = {**install, "workdir": HARNESS_SOURCE_DIR}
         metadata = merged.get("metadata")
         if metadata is None:
             metadata = {}

@@ -12,8 +12,25 @@ exact rules shown to the assistant can be recorded as evidence.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import MISSING, dataclass, field, fields
 from typing import Any
+
+from benchy.kernel.contracts.enums import ResumeMode
+from benchy.kernel.contracts.harness import (
+    ARTIFACT_MODES,
+    HEADLESS_STDIN,
+    INSTALL_KINDS,
+    ArtifactSpec,
+    Artifacts,
+    Capabilities,
+    Entrypoint,
+    HarnessManifest,
+    Headless,
+    Health,
+    Install,
+    ModelContract,
+    Resources,
+)
 
 BENCHMARK_FAMILY_ALIASES = {
     "terminal-bench": "terminal-bench",
@@ -527,6 +544,52 @@ def benchmark_rules(family: str | None) -> BenchmarkRules:
 def harness_rules(family: str | None) -> HarnessRules:
     key = (family or "").strip().lower()
     return _HARNESS_RULES.get(HARNESS_FAMILY_ALIASES.get(key, "generic"), _GENERIC_HARNESS)
+
+
+# Manifest fields the runtime assigns; a draft never supplies them.
+_RUNTIME_FIELDS = frozenset(
+    {"source", "manifest_id", "content_hash", "status", "created_at", "frozen_at", "budget"}
+)
+_MANIFEST_SECTIONS = (
+    ("manifest", HarnessManifest),
+    ("install", Install),
+    ("entrypoint", Entrypoint),
+    ("model_contract", ModelContract),
+    ("headless", Headless),
+    ("artifacts", Artifacts),
+    ("artifacts.collect[]", ArtifactSpec),
+    ("capabilities", Capabilities),
+    ("resources", Resources),
+    ("health", Health),
+)
+_FIELD_ENUMS = {
+    "install.kind": INSTALL_KINDS,
+    "headless.stdin": HEADLESS_STDIN,
+    "artifacts.collect[].mode": ARTIFACT_MODES,
+    "capabilities.resume": frozenset(mode.value for mode in ResumeMode),
+}
+
+
+def manifest_format_prompt() -> str:
+    """The manifest format, read off the contract dataclasses and enum sets."""
+    lines = [
+        "MANIFEST FORMAT (unknown fields are rejected)",
+        "A field marked required needs a value in the manifest, from your draft or the baseline.",
+    ]
+    for section, contract in _MANIFEST_SECTIONS:
+        described = []
+        for item in fields(contract):
+            if item.name in _RUNTIME_FIELDS or (section, item.name) == ("install", "workdir"):
+                continue
+            path = item.name if section == "manifest" else f"{section}.{item.name}"
+            traits = [str(item.type)]
+            if item.default is MISSING and item.default_factory is MISSING:
+                traits.append("required")
+            if path in _FIELD_ENUMS:
+                traits.append("one of " + "|".join(sorted(_FIELD_ENUMS[path])))
+            described.append(f"{item.name} ({', '.join(traits)})")
+        lines.append(f"- {section}: " + "; ".join(described))
+    return "\n".join(lines)
 
 
 # The JSON shape the assistant must return. ``manifest`` is the complete
