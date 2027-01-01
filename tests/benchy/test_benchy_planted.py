@@ -292,7 +292,7 @@ def test_budget_is_enforced(context, run_factory):
     run = run_factory(
         models=["mystery-model"],
         tasks=["write-greeting"],
-        budget={"max_usd": 5.0, "max_prompt_tokens": 200, "max_completion_tokens": 10},
+        budget={"max_usd": None, "max_prompt_tokens": 200, "max_completion_tokens": 10},
         metadata={"inject": {"token_cap": True}},
     )
     context.worker.drain(timeout_s=40)

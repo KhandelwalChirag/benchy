@@ -638,7 +638,7 @@ def _create_preflight_run(context, frozen_harness, version, *, task_ids, metadat
         benchmark_version_id=version.benchmark_version_id,
         task_ids=task_ids,
         trials_per_task=1,
-        budget={"max_usd": 5.0, "max_prompt_tokens": 500_000},
+        budget={"max_usd": None, "max_prompt_tokens": 500_000},
         concurrency={"max_trials": 2, "max_per_node": 2},
         verification={"repeats": 2},
         metadata=metadata or {},

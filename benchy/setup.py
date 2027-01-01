@@ -599,7 +599,9 @@ class SetupService:
         budget_body = {
             field: payload[field]
             for field in ("max_usd", "max_wall_clock_s", "max_prompt_tokens", "max_completion_tokens")
-            if payload.get(field) is not None
+            # An explicit null max_usd means token-only mode; an absent one
+            # keeps Budget's default cap.
+            if payload.get(field) is not None or (field == "max_usd" and field in payload)
         }
         budget = Budget.from_dict(budget_body).to_dict()
         explicit_concurrency = self._explicit_concurrency(payload)

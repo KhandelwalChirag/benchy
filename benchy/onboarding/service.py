@@ -13,7 +13,7 @@ from typing import Any, Callable, Optional
 
 from benchy.artifacts import ArtifactStore
 from benchy.config import Settings
-from benchy.domain import AgentRun, HarnessRecord, Proposal, SourceRepo
+from benchy.domain import AgentRun, AgentStep, HarnessRecord, Proposal, SourceRepo
 from benchy.errors import Conflict, NotFound, PolicyError, ValidationError
 from benchy.execution.factory import GroupManager
 from benchy.fake_model import FakeModel
@@ -298,7 +298,7 @@ class OnboardingService:
             from benchy.execution.source_copy import copy_source_tree
 
             try:
-                copy_source_tree(source_path, probe_repo, source.subdir or ".")
+                excluded = copy_source_tree(source_path, probe_repo, source.subdir or ".")
             except (ValueError, OSError) as exc:
                 raise ValidationError("could not safely stage source for onboarding") from exc
             inventory = scan(probe_repo, repo_url=source.repo_url)
@@ -327,6 +327,12 @@ class OnboardingService:
         finally:
             shutil.rmtree(probe_root, ignore_errors=True)
         agent_run.steps = outcome.steps
+        if excluded:
+            # Names only: lets a user see why an import might be missing.
+            agent_run.steps.insert(0, AgentStep(
+                index=0, kind="source", name="source.excluded",
+                output={"names": excluded},
+            ))
         agent_run.status = outcome.status
         agent_run.error = outcome.error
         agent_run.prompt_tokens = outcome.prompt_tokens
@@ -340,6 +346,7 @@ class OnboardingService:
             "spec": (agent_spec or AgentSpec()).to_dict(),
             "inventory": inventory.to_dict(),
             "steps": [step.to_dict() for step in outcome.steps],
+            "source_excluded": excluded,
             "report": outcome.report,
             "assistant": assistant_report,
             "rules": outcome.report.get("rules") or {},

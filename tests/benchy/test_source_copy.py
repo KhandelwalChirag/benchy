@@ -12,6 +12,7 @@ from benchy.execution.factory import DockerGroup
 from benchy.execution import harness_image
 from benchy.execution.harness_image import prepare_harness_image
 from benchy.execution.source_copy import copy_source_tree
+from benchy.hashing import hash_tree
 
 
 @pytest.fixture
@@ -81,8 +82,8 @@ def test_docker_cache_requires_current_source_filter_policy(monkeypatch, tmp_pat
     def docker(*args, timeout):
         nonlocal label
         if args[0] == "build":
-            assert "benchy.source-copy-policy=2" in args
-            label = "2"
+            assert "benchy.source-copy-policy=3" in args
+            label = "3"
         else:
             assert args == (
                 "image", "inspect", "--format", '{{index .Config.Labels "benchy.source-copy-policy"}}', tag,
@@ -119,3 +120,98 @@ def test_subdirectory_cannot_escape_source(source_tree, tmp_path):
         copy_source_tree(source_tree, tmp_path / "copy", "../")
     with pytest.raises(ValueError):
         copy_source_tree(source_tree, tmp_path / "copy", ".aws")
+
+
+def _write(root: Path, files: dict) -> Path:
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    return root
+
+
+def _files(root: Path) -> set:
+    return {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+
+
+# Source code whose *name* mentions secrets/credentials: the harness imports it.
+_CODE = {
+    "secrets.py": "import os\nKEY_ENV = 'ANTHROPIC_API_KEY'\n",
+    "src/credentials.ts": "export const load = () => process.env.TOKEN;\n",
+    "secret_manager/__init__.py": "from .client import Client\n",
+    "secret_manager/client.py": "class Client: pass\n",
+    "credentials/provider.go": "package credentials\n",
+    "test_secrets.py": "def test_x(): pass\n",
+}
+
+# Credential stores: these must never reach a sandbox.
+_STORES = (
+    "credentials.json", "secrets.yaml", "secrets.yml", "client_secret.json",
+    "secrets.toml", "secrets.sh", "config/credentials", "app.secrets", "secrets.tfvars",
+    ".credentials.json", "secrets/db_password.txt", "secrets/prod.json",
+    "secret_manager/dev.env", "secret_manager/config.ini", ".secrets/token.py",
+    "credentials/service.pem", ".env.secrets",
+)
+
+
+def test_source_code_named_like_secrets_is_kept(tmp_path):
+    root = _write(tmp_path / "source", _CODE)
+    copy_source_tree(root, tmp_path / "copy")
+    assert _files(tmp_path / "copy") == set(_CODE)
+
+
+def test_credential_stores_never_reach_the_sandbox_and_are_recorded_by_name(tmp_path):
+    value = "synthetic-store-value"
+    root = _write(tmp_path / "source", {**_CODE, **{name: value for name in _STORES}})
+    dropped = copy_source_tree(root, tmp_path / "copy")
+    assert _files(tmp_path / "copy") == set(_CODE)
+    for name in _STORES:
+        assert any(name == item or name.startswith(item + "/") for item in dropped), name
+    assert not any(value in item for item in dropped)
+
+
+@pytest.mark.parametrize("literal", [
+    "API_KEY = 'sk-" + "a1" * 12 + "'",
+    "TOKEN = 'ghp_" + "a1" * 12 + "'",
+    "AWS = 'AKIA" + "A1" * 8 + "'",
+    "KEY = '''-----BEGIN RSA PRIVATE KEY-----'''",
+    "DB_PASSWORD = 'hunter2hunter2'",
+    '{"client_secret": "a8f3k2j9d0s1"}',
+])
+def test_secret_named_code_holding_a_literal_credential_is_dropped(tmp_path, literal):
+    root = _write(tmp_path / "source", {"secrets.py": literal + "\n", "main.py": "pass\n"})
+    dropped = copy_source_tree(root, tmp_path / "copy")
+    assert _files(tmp_path / "copy") == {"main.py"}
+    assert dropped == ["secrets.py"]
+
+
+def test_secret_named_subdirectory_and_links_keep_the_same_policy(tmp_path):
+    root = _write(tmp_path / "source", {
+        "secrets/db.txt": "synthetic", "secrets/loader.py": "pass\n",
+    })
+    copy_source_tree(root, tmp_path / "sub", "secrets")
+    assert _files(tmp_path / "sub") == {"loader.py"}
+    try:
+        (root / "config").symlink_to(root / "secrets", target_is_directory=True)
+        (root / "alias.py").symlink_to(root / "secrets" / "db.txt")
+    except OSError as exc:
+        pytest.skip(f"filesystem does not support test links: {exc}")
+    copy_source_tree(root, tmp_path / "copy")
+    assert _files(tmp_path / "copy") == {"secrets/loader.py", "config/loader.py"}
+
+
+def test_onboarding_records_dropped_names(context):
+    source = context.onboarding.resolve_source(
+        project_id=context.project.project_id, repo_url="fixture://demo-harness",
+    )
+    root = Path(source.local_path)
+    (root / "credentials.json").write_text("synthetic-store-value")
+    source.tree_hash = hash_tree(root)
+    context.store.save_source(source)
+    agent_run, _ = context.onboarding.start_scan(
+        source_id=source.source_id, benchmark_family="terminal-bench"
+    )
+    [step] = [s for s in agent_run.steps if s.name == "source.excluded"]
+    assert step.output["names"] == ["credentials.json"]
+    saved = context.store.get_agent_run(agent_run.agent_run_id)
+    assert any(s.name == "source.excluded" for s in saved.steps)
