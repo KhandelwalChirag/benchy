@@ -428,6 +428,8 @@ def test_handoff_five_arm_matrix_produces_five_verified_bundles(context, builtin
             {"benchmark_version_id": swe_bmv,
              "model_ids": ["fixture-model", "mystery-model"]},
         ],
+        # mystery-model has no known price, so a USD cap would be refused.
+        budget={"max_usd": None},
         freeze=True, wait=True, timeout_s=600.0,
     )
     # One measured run per (benchmark, model), in declaration order.

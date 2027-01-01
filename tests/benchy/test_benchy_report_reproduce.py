@@ -230,9 +230,9 @@ def test_cross_model_runs_with_identical_capabilities_are_comparable(context, ru
     cross-model comparison — the reason `evalops compare` exists — refuse as
     "different frozen capability config" while no capability differed.
     """
-    left = run_factory(models=["fixture-model"], tasks=["write-greeting"])
+    left = run_factory(models=["fixture-model"], tasks=["write-greeting"], budget={"max_usd": None})
     context.worker.drain(timeout_s=60)
-    right = run_factory(models=["mystery-model"], tasks=["write-greeting"])
+    right = run_factory(models=["mystery-model"], tasks=["write-greeting"], budget={"max_usd": None})
     context.worker.drain(timeout_s=60)
 
     comparison = compare_runs(_bundle(context, left.run_id), _bundle(context, right.run_id))
