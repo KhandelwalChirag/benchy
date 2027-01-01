@@ -4,12 +4,15 @@ No test here reaches a real model: upstream sends are replaced in-process.
 """
 
 import json
+import socket
+import urllib.error
 
 import pytest
 
 from benchy.budget import BudgetDenied, BudgetLedger
 from benchy.executor import InfraFailure
 from benchy.gateway import Gateway, GatewayConfig
+from benchy.model_preflight import BudgetedTransport, TransportResponse
 from benchy.states import FailureClass, RunStatus, TrialState, Verdict
 
 CHAT = "/v1/chat/completions"
@@ -103,3 +106,232 @@ def test_response_truncated_by_run_budget_marks_the_trial(context, run_factory):
     assert gateway.forward("POST", CHAT, {}, json.dumps(_body(model)).encode())[0] == 200
     assert gateway.stats.budget_exceeded
     assert gateway.stats.unknown_usage_calls == 0
+
+
+# -- 2. request shapes ---------------------------------------------------
+
+
+def _forward(context, run_factory, path, body, reply=None, upstream_key="", headers=None, **budget):
+    run, model, _, ledger = _claimed(context, run_factory, **budget)
+    gateway = Gateway(GatewayConfig(
+        "run", "trial", model, "http://unused/v1", upstream_api_key=upstream_key,
+        budget_ledger=ledger))
+    sent = []
+
+    def send(request):
+        sent.append(request)
+        return reply or _ok()
+
+    gateway._send = send
+    result = gateway.forward("POST", path, headers or {}, json.dumps(body).encode())
+    return result, sent, gateway, context.store.budget_ledger_summary(run.run_id)
+
+
+def test_cost_neutral_fields_pass_through(context, run_factory):
+    extra = {"user": "u", "metadata": {"a": "b"}, "store": False, "service_tier": "default",
+             "chat_template_kwargs": {"enable_thinking": False}, "prompt_cache_key": "k",
+             "safety_identifier": "s", "logit_bias": {}, "top_k": 5, "modalities": ["text"]}
+    body = {"messages": [{"role": "user", "content": "hi"}], **extra}
+    result, sent, _, _ = _forward(context, run_factory, CHAT, body)
+    assert result[0] == 200
+    forwarded = json.loads(sent[0].data)
+    assert {k: forwarded[k] for k in extra} == extra
+
+
+@pytest.mark.parametrize("extra", [
+    {"n": 2}, {"modalities": ["text", "audio"]}, {"audio": {"voice": "x"}},
+    {"service_tier": "priority"}, {"tools": [{"type": "web_search"}]},
+    {"web_search_options": {}}, {"prediction": {"type": "content"}},
+    {"models": ["pricier"]}, {"some_future_field": 1},
+])
+def test_unboundable_requests_are_refused_without_429(context, run_factory, extra):
+    body = {"messages": [{"role": "user", "content": "hi"}], **extra}
+    result, sent, gateway, ledger = _forward(context, run_factory, CHAT, body)
+    assert result[0] == 400 and not sent
+    assert b"benchy_unsupported_request" in result[2]
+    assert gateway.stats.unsupported_reason and not gateway.stats.budget_exceeded
+    assert gateway.stats.unknown_usage_calls == 0
+    assert ledger["in_flight"]["requests"] == 0
+
+
+def _json(payload):
+    return 200, {"Content-Type": "application/json"}, json.dumps(payload).encode()
+
+
+def _sse(*events):
+    data = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+    return 200, {"Content-Type": "text/event-stream"}, data
+
+
+RESPONSES_USAGE = {"input_tokens": 7, "output_tokens": 3}
+MESSAGE_EVENTS = (
+    {"type": "message_start", "message": {"usage": {"input_tokens": 7, "output_tokens": 1}}},
+    {"type": "message_delta", "usage": {"output_tokens": 3}},
+    {"type": "message_stop"},
+)
+
+
+@pytest.mark.parametrize("path, body, reply, cap_key", [
+    ("/v1/responses", {"input": "hi"}, _json({"usage": RESPONSES_USAGE}), "max_output_tokens"),
+    ("/v1/responses", {"input": "hi", "stream": True},
+     _sse({"type": "response.completed", "response": {"usage": RESPONSES_USAGE}}), "max_output_tokens"),
+    ("/v1/messages", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 100},
+     _json({"usage": RESPONSES_USAGE}), "max_tokens"),
+    ("/v1/v1/messages?beta=true",
+     {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 100, "stream": True},
+     _sse(*MESSAGE_EVENTS), "max_tokens"),
+])
+def test_responses_and_messages_are_bounded_and_settled(context, run_factory, path, body, reply, cap_key):
+    result, sent, gateway, ledger = _forward(
+        context, run_factory, path, body, reply, max_completion_tokens=50)
+    assert result[0] == 200
+    forwarded = json.loads(sent[0].data)
+    assert forwarded[cap_key] == 50 and "stream_options" not in forwarded
+    assert sent[0].full_url.split("?")[0].endswith("/v1/" + path.split("?")[0].rsplit("/", 1)[1])
+    assert sent[0].full_url.count("/v1") == 1
+    assert (ledger["settled"]["prompt_tokens"], ledger["settled"]["completion_tokens"]) == (7, 3)
+    assert (gateway.stats.prompt_tokens, gateway.stats.completion_tokens) == (7, 3)
+    assert gateway.stats.unknown_usage_calls == 0
+
+
+def test_dropped_message_stream_keeps_the_reservation(context, run_factory):
+    body = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 100, "stream": True}
+    _, _, gateway, ledger = _forward(context, run_factory, "/v1/messages", body, _sse(MESSAGE_EVENTS[0]))
+    assert ledger["uncertain"]["requests"] == 1 and gateway.stats.unknown_usage_calls == 1
+
+
+def test_cache_writes_are_charged_high_and_never_reported_as_known_cost(context, run_factory):
+    usage = {"input_tokens": 2, "output_tokens": 3, "cache_creation_input_tokens": 10,
+             "cache_read_input_tokens": 4}
+    body = {"system": [{"type": "text", "text": "s", "cache_control": {"type": "ephemeral"}}],
+            "messages": [{"role": "user", "content": "hi"}], "max_tokens": 100}
+    _, _, gateway, ledger = _forward(context, run_factory, "/v1/messages", body, _json({"usage": usage}))
+    assert ledger["settled"]["prompt_tokens"] == 26  # input + read + 2 x write
+    assert not ledger["blocked_reason"]
+    assert gateway.stats.prompt_tokens == 16
+    assert gateway.stats.cost_status == "UNKNOWN"
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/v1/responses", {"input": "hi", "previous_response_id": "resp_1"}),
+    ("/v1/responses", {"input": [{"type": "item_reference", "id": "x"}]}),
+    ("/v1/responses", {"input": "hi", "tools": [{"type": "web_search_preview"}]}),
+    ("/v1/messages", {"messages": [{"role": "user", "content": [{"type": "image"}]}], "max_tokens": 5}),
+    ("/v1/messages", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 5,
+                      "tools": [{"type": "web_search_20250305", "name": "web_search"}]}),
+    ("/v1/embeddings", {"input": "hi"}),
+])
+def test_unboundable_other_apis_are_refused(context, run_factory, path, body):
+    result, sent, gateway, _ = _forward(context, run_factory, path, body)
+    assert result[0] == 400 and not sent and gateway.stats.unsupported_reason
+
+
+def test_upstream_key_replaces_sandbox_x_api_key_and_is_not_logged(context, run_factory, tmp_path):
+    body = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 5}
+    _, sent, gateway, _ = _forward(
+        context, run_factory, "/v1/messages", body, _json({"usage": RESPONSES_USAGE}),
+        upstream_key="upstream-test-key", headers={"x-api-key": "benchy-gateway"})
+    headers = {k.lower(): v for k, v in sent[0].header_items()}
+    assert headers["x-api-key"] == "upstream-test-key" and "authorization" not in headers
+
+
+def test_unsupported_api_excludes_the_trial_unless_the_harness_recovered(context, run_factory, monkeypatch):
+    run = run_factory(tasks=["add-two-numbers"])
+
+    def agent(group, gateway, task, trial, run_, model, attempt):
+        assert gateway.forward("POST", "/v1/embeddings", {}, b"{}")[0] == 400
+        group.put_text("wrong.txt", "wrong\n")
+
+    monkeypatch.setattr(context.executor, "_run_simulated_agent", agent)
+    context.worker.drain(timeout_s=30)
+    [trial] = context.store.list_trials(run.run_id)
+    assert trial.state is TrialState.DEAD and trial.excluded and trial.verdict is None
+    assert trial.failure_class is FailureClass.INFRA_ENV and trial.attempts == 1
+    assert "unsupported" in trial.exclude_reason and trial.evidence["exclusion"]
+
+
+def test_successful_call_after_a_refused_probe_clears_it(context, run_factory):
+    _, model, _, ledger = _claimed(context, run_factory)
+    gateway = Gateway(GatewayConfig("run", "trial", model, "http://unused", budget_ledger=ledger))
+    gateway._send = lambda _: _ok()
+    gateway.forward("POST", "/v1/embeddings", {}, b"{}")
+    assert gateway.forward("POST", CHAT, {}, json.dumps(_body(model)).encode())[0] == 200
+    assert not gateway.stats.unsupported_reason
+    gateway.forward("POST", "/v1/messages/count_tokens", {}, b"{}")
+    assert not gateway.stats.unsupported_reason
+
+
+# -- 3 and 4. failed calls and the stream_options retry -------------------
+
+
+def _status(code):
+    return code, {"Content-Type": "application/json"}, b'{"error":{"message":"no"}}'
+
+
+@pytest.mark.parametrize("code, released", [
+    (400, True), (401, True), (404, True), (429, True), (503, True), (529, True),
+    (408, False), (500, False), (502, False), (504, False), (200, False),
+])
+def test_failed_call_releases_only_when_definitely_unprocessed(context, run_factory, code, released):
+    run, model, _, ledger = _claimed(context, run_factory)
+    gateway = Gateway(GatewayConfig("run", "trial", model, "http://unused", budget_ledger=ledger))
+    gateway._send = lambda _: _status(code)
+    gateway.forward("POST", CHAT, {}, json.dumps(_body(model)).encode())
+    summary = context.store.budget_ledger_summary(run.run_id)
+    assert summary["uncertain"]["requests"] == (0 if released else 1)
+    assert summary["settled"]["completion_tokens"] == 0
+    if released:
+        assert summary["settled"]["prompt_tokens"] == 0 and summary["settled"]["usd"] == 0
+
+
+@pytest.mark.parametrize("reason, released", [
+    (ConnectionRefusedError(), True), (socket.gaierror(), True),
+    (TimeoutError(), False), (ConnectionResetError(), False), (BrokenPipeError(), False),
+])
+def test_connection_failure_releases_only_before_sending(context, run_factory, monkeypatch, reason, released):
+    run, model, _, ledger = _claimed(context, run_factory)
+    gateway = Gateway(GatewayConfig("run", "trial", model, "http://unused", budget_ledger=ledger))
+
+    def urlopen(*a, **k):
+        raise urllib.error.URLError(reason)
+
+    monkeypatch.setattr("benchy.gateway.urllib.request.urlopen", urlopen)
+    result = gateway.forward("POST", CHAT, {}, json.dumps(_body(model)).encode())
+    assert result[0] == 502 and "X-Benchy-Not-Sent" not in result[1]
+    summary = context.store.budget_ledger_summary(run.run_id)
+    assert summary["uncertain"]["requests"] == (0 if released else 1)
+
+
+def test_preflight_rejection_releases_its_reservation(context, run_factory):
+    run = run_factory(tasks=["add-two-numbers"], start=False,
+                      budget={"max_usd": None, "max_completion_tokens": 2})
+    model = context.store.get_run(run.run_id).spec.arms[0].model
+
+    class Transport:
+        def request(self, method, url, **kwargs):
+            return TransportResponse(429, b"{}")
+
+    transport = BudgetedTransport(Transport(), BudgetLedger(context.store, run.run_id), model)
+    for _ in range(2):
+        transport.request("POST", "http://unused/chat/completions", body=json.dumps(_body(model)).encode())
+    assert context.store.budget_ledger_summary(run.run_id)["uncertain"]["requests"] == 0
+
+
+def test_stream_options_retry_uses_one_reservation(context, run_factory):
+    run, model, _, ledger = _claimed(context, run_factory)
+    gateway = Gateway(GatewayConfig("run", "trial", model, "http://unused", budget_ledger=ledger))
+    sent = []
+
+    def send(request):
+        sent.append(json.loads(request.data))
+        if "stream_options" in sent[-1]:
+            return 400, {}, b'{"error":{"message":"stream_options unsupported"}}'
+        return _ok()
+
+    gateway._send = send
+    body = json.dumps(_body(model, stream=True)).encode()
+    assert gateway.forward("POST", CHAT, {}, body)[0] == 200
+    assert len(sent) == 2 and sent[0]["max_tokens"] == sent[1]["max_tokens"]
+    summary = context.store.budget_ledger_summary(run.run_id)
+    assert summary["settled"]["requests"] == 1 and summary["settled"]["completion_tokens"] == 1
+    assert summary["uncertain"]["requests"] == 0 and gateway.stats.calls == 1

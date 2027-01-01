@@ -180,7 +180,7 @@ class BudgetedTransport:
         if method == "GET":
             return self.inner.request(method, url, **kwargs)
         from benchy.budget import BudgetDenied
-        from benchy.gateway import response_usage
+        from benchy.gateway import _not_processed, response_usage
 
         if method != "POST" or not url.rstrip("/").endswith("/chat/completions"):
             raise BudgetDenied("only chat completions are supported by the run budget")
@@ -194,7 +194,10 @@ class BudgetedTransport:
         except Exception:
             self.ledger.settle(request_id, None)
             raise
-        self.ledger.settle(request_id, response_usage(response.body))
+        usage = response_usage(response.body)
+        if usage is None and _not_processed(response.status):
+            usage = {"prompt_tokens": 0, "completion_tokens": 0}
+        self.ledger.settle(request_id, usage)
         return response
 
 

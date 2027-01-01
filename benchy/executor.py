@@ -690,9 +690,16 @@ class TrialExecutor:
 
     @staticmethod
     def _raise_for_refusals(gateway: Gateway) -> None:
-        """Turn a budget refusal seen by this attempt into a budget exclusion."""
+        """Turn a refusal seen by this attempt into an exclusion, never a score."""
         if gateway.stats.budget_exceeded:
             raise BudgetStop(gateway.stats.budget_reason)
+        if gateway.stats.unsupported_reason:
+            raise InfraFailure(
+                FailureClass.INFRA_ENV,
+                f"the harness needs an API request the gateway cannot bound: "
+                f"{gateway.stats.unsupported_reason}",
+                retryable=False,
+            )
 
     def _is_simulated(self, task: TaskDef, run: Run) -> bool:
         if self.settings.runtime == "simulated":

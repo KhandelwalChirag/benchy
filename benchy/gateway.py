@@ -15,8 +15,10 @@ Logging failure is non-fatal: a broken log must not break a measurement.
 
 from __future__ import annotations
 
+import errno
 import json
 import socket
+import ssl
 import threading
 import time
 import urllib.error
@@ -29,7 +31,7 @@ from typing import Any, Callable, Optional, TYPE_CHECKING
 from benchy.costing import CostStatus, observed_cost_status, price_status
 from benchy.domain import ModelRef
 from benchy.hashing import canonical_json, sha256_text
-from benchy.budget import BudgetDenied
+from benchy.budget import BudgetDenied, UnsupportedRequest
 
 if TYPE_CHECKING:
     from benchy.budget import BudgetLedger
@@ -46,6 +48,26 @@ _HOP_BY_HOP = {
     "host",
     "content-length",
 }
+
+_NOT_SENT = "X-Benchy-Not-Sent"
+_APIS = {"/chat/completions": "chat", "/responses": "responses", "/messages": "messages"}
+
+
+def _api_for(path: str) -> str:
+    clean = path.split("?", 1)[0].rstrip("/")
+    return _APIS.get(clean[3:] if clean.startswith("/v1/") else clean, "")
+
+
+def _never_sent(reason: Any) -> bool:
+    """True only for failures that happen before the request leaves the host."""
+    if isinstance(reason, (ConnectionRefusedError, socket.gaierror, ssl.SSLCertVerificationError)):
+        return True
+    return isinstance(reason, OSError) and reason.errno in {errno.ENETUNREACH, errno.EHOSTUNREACH}
+
+
+def _not_processed(status: int) -> bool:
+    """Rejections the provider did not bill. Timeouts stay uncertain."""
+    return status in {503, 529} or (400 <= status < 500 and status not in {408, 499})
 
 
 def estimate_prompt_tokens(messages: Any) -> int:
@@ -108,6 +130,64 @@ def response_usage(payload: bytes) -> Optional[dict[str, int]]:
     except (ValueError, UnicodeDecodeError):
         return usage_from_sse(payload)
     return _complete_usage(value.get("usage")) if isinstance(value, dict) else None
+
+
+def _events(payload: bytes) -> list[dict[str, Any]]:
+    """The JSON objects in a body: one document, or an SSE stream."""
+    text = payload.decode("utf-8", errors="replace")
+    chunks = [text] if text.lstrip().startswith("{") else [
+        line.strip()[5:] for line in text.splitlines() if line.strip().startswith("data:")
+    ]
+    events = []
+    for chunk in chunks:
+        try:
+            value = json.loads(chunk)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            events.append(value)
+    return events
+
+
+def api_usage(
+    api: str, payload: bytes
+) -> tuple[Optional[dict[str, int]], Optional[dict[str, int]], int]:
+    """Return (reported usage, ledger charge, cache-write tokens) for one API.
+
+    The ledger charges a cache write twice: providers bill it above the input
+    rate, and the charge must never be below the bill.
+    """
+    if api not in {"responses", "messages"}:
+        usage = response_usage(payload)
+        return usage, usage, 0
+    events = _events(payload)
+    raw: dict[str, Any] = {}
+    if len(events) == 1 and events[0].get("type") in (None, "message", "response"):
+        raw = events[0].get("usage") or {}
+    elif api == "responses":
+        for event in events:
+            if event.get("type") in {"response.completed", "response.incomplete", "response.failed"}:
+                raw = (event.get("response") or {}).get("usage") or {}
+    else:
+        # Only a finished stream states the final output count.
+        start: dict[str, Any] = {}
+        delta: dict[str, Any] = {}
+        for event in events:
+            if event.get("type") == "message_start":
+                start = (event.get("message") or {}).get("usage") or {}
+            elif event.get("type") == "message_delta":
+                delta = event.get("usage") or {}
+        if start and "output_tokens" in delta and any(e.get("type") == "message_stop" for e in events):
+            raw = {**start, **{k: v for k, v in delta.items() if v is not None}}
+    counts = [raw.get("input_tokens"), raw.get("output_tokens")]
+    written, read = 0, 0
+    if api == "messages":
+        written = raw.get("cache_creation_input_tokens") or 0
+        read = raw.get("cache_read_input_tokens") or 0
+    if any(type(v) is not int or v < 0 for v in [*counts, written, read]):
+        return None, None, 0
+    usage = {"prompt_tokens": counts[0] + read + written, "completion_tokens": counts[1]}
+    return usage, {**usage, "prompt_tokens": usage["prompt_tokens"] + written}, written
 
 
 def _free_port() -> int:
@@ -197,6 +277,9 @@ class GatewayStats:
     errors: int = 0
     budget_exceeded: bool = False
     budget_reason: str = ""
+    # Set by a refused API shape and cleared by any later successful call, so a
+    # harness that probes and falls back is not excluded.
+    unsupported_reason: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -320,13 +403,19 @@ class Gateway:
         self, method: str, url: str, headers: dict[str, str], body: bytes
     ) -> urllib.request.Request:
         request = urllib.request.Request(url=url, data=body or None, method=method)
+        anthropic = False
         for key, value in headers.items():
             if key.lower() in _HOP_BY_HOP:
                 continue
             if key.lower() == "authorization" and self.config.upstream_api_key:
                 continue
+            if key.lower() == "x-api-key" and self.config.upstream_api_key:
+                anthropic = True
+                continue
             request.add_header(key, value)
-        if self.config.upstream_api_key:
+        if anthropic:
+            request.add_header("x-api-key", self.config.upstream_api_key)
+        elif self.config.upstream_api_key:
             request.add_header("Authorization", f"Bearer {self.config.upstream_api_key}")
         if body:
             request.add_header("Content-Type", "application/json")
@@ -342,7 +431,7 @@ class Gateway:
             headers = {
                 k: v
                 for k, v in response.headers.items()
-                if k.lower() not in _HOP_BY_HOP
+                if k.lower() not in _HOP_BY_HOP and k.lower() != _NOT_SENT.lower()
             }
             return response.status, headers, payload
         except urllib.error.HTTPError as exc:
@@ -360,7 +449,10 @@ class Gateway:
                     }
                 }
             ).encode()
-            return 502, {"Content-Type": "application/json"}, payload
+            failed = {"Content-Type": "application/json"}
+            if _never_sent(exc.reason):
+                failed[_NOT_SENT] = "1"
+            return 502, failed, payload
 
     def forward(
         self, method: str, path: str, headers: dict[str, str], body: bytes
@@ -384,10 +476,20 @@ class Gateway:
         usage_option_injected = False
         client_stream_options: Any = None
 
-        chat_path = path.split("?", 1)[0].rstrip("/")
-        is_chat = chat_path in {"/v1/chat/completions", "/chat/completions"}
-        if self.config.budget_ledger is not None and (method != "POST" or not is_chat):
-            return self._budget_response("only chat completions are supported by the run budget", request_body)
+        # A harness that appends /v1 to a base URL already ending in it.
+        if path.startswith("/v1/v1/"):
+            path = path[3:]
+        api = _api_for(path)
+        is_chat = api == "chat"
+        ledgered = self.config.budget_ledger is not None
+        if ledgered and path.split("?", 1)[0].endswith("/messages/count_tokens"):
+            # Optional and not billed: harnesses carry on without it.
+            return self._unsupported(path, "token counting is not offered", request_body, status=404)
+        if ledgered and (method != "POST" or not api):
+            return self._unsupported(
+                path, f"unsupported API {method} {path.split('?', 1)[0]}: the run budget cannot bound it",
+                request_body,
+            )
         if self.config.max_usd == 0 and not is_chat:
             return self._budget_response("a zero-dollar budget requires the frozen chat model", request_body)
         if is_chat:
@@ -409,7 +511,7 @@ class Gateway:
             if self.config.budget_ledger is not None and all(
                 key in request_body for key in ("max_tokens", "max_completion_tokens")
             ):
-                return self._budget_response("specify only one output token limit", request_body)
+                return self._unsupported(path, "specify only one output token limit", request_body)
             max_tokens = request_body.get(token_key)
             per_call_cap = int(self.config.max_tokens_per_call or 0)
             limit = per_call_cap or remaining
@@ -443,6 +545,9 @@ class Gateway:
 
             if mutated:
                 body = json.dumps(request_body).encode("utf-8")
+        elif ledgered:
+            request_body["model"] = self.config.model.model_id
+            token_key = "max_output_tokens" if api == "responses" else "max_tokens"
 
         reservation = None
         granted_by_budget = 0
@@ -454,14 +559,22 @@ class Gateway:
             wanted = ceiling
             try:
                 reservation, ceiling = self.config.budget_ledger.reserve(
-                    self.config.model, request_body, ceiling,
+                    self.config.model, request_body, ceiling, api,
                 )
+            except UnsupportedRequest as exc:
+                return self._unsupported(path, str(exc), request_body)
             except BudgetDenied as exc:
                 return self._budget_response(str(exc), request_body)
             if ceiling < wanted:
                 granted_by_budget = ceiling
             request_body[token_key] = ceiling
             body = json.dumps(request_body).encode("utf-8")
+            thinking = request_body.get("thinking")
+            budgeted = thinking.get("budget_tokens") if isinstance(thinking, dict) else None
+            if api == "messages" and granted_by_budget and type(budgeted) is int and budgeted >= ceiling:
+                self.config.budget_ledger.settle(reservation, {"prompt_tokens": 0, "completion_tokens": 0})
+                return self._budget_response(
+                    "run budget leaves less output than the thinking budget", request_body)
 
         url = self.target_url(path)
         request = self._upstream_request(method, url, headers, body)
@@ -470,34 +583,38 @@ class Gateway:
         streamed = bool(request_body.get("stream"))
         try:
             status, resp_headers, payload = self._send(request)
+            if (
+                usage_option_injected
+                and status == 400
+                and b"stream_options" in payload
+            ):
+                # The upstream does not accept stream_options. Retry exactly once
+                # without it, under the same reservation (the 400 spent nothing);
+                # accounting then falls back to unknown usage instead of turning
+                # a measurement into an HTTP 400.
+                retry_body = dict(request_body)
+                if isinstance(client_stream_options, dict):
+                    retry_body["stream_options"] = client_stream_options
+                else:
+                    retry_body.pop("stream_options", None)
+                body = json.dumps(retry_body).encode("utf-8")
+                request = self._upstream_request(method, url, headers, body)
+                status, resp_headers, payload = self._send(request)
+                request_body = retry_body
         except Exception:
             if reservation is not None:
                 self.config.budget_ledger.settle(reservation, None)
             raise
+        not_sent = resp_headers.pop(_NOT_SENT, None) is not None
+        used, charge, cache_written = api_usage(api, payload)
         if reservation is not None:
-            self.config.budget_ledger.settle(reservation, response_usage(payload))
-        if (
-            reservation is None and usage_option_injected
-            and status == 400
-            and b"stream_options" in payload
-        ):
-            # The upstream does not accept stream_options. Retry exactly once
-            # without it; accounting then falls back to unknown usage instead of
-            # turning a measurement into an HTTP 400.
-            retry_body = dict(request_body)
-            if isinstance(client_stream_options, dict):
-                retry_body["stream_options"] = client_stream_options
-            else:
-                retry_body.pop("stream_options", None)
-            body = json.dumps(retry_body).encode("utf-8")
-            request = self._upstream_request(method, url, headers, body)
-            status, resp_headers, payload = self._send(request)
-            request_body = retry_body
+            if charge is None and (not_sent or _not_processed(status)):
+                charge = {"prompt_tokens": 0, "completion_tokens": 0}
+            self.config.budget_ledger.settle(reservation, charge)
 
         if "text/event-stream" in str(resp_headers.get("Content-Type") or "").lower():
             streamed = True
 
-        used = response_usage(payload)
         truncated = (
             "run budget truncated the model response"
             if granted_by_budget and used and used["completion_tokens"] >= granted_by_budget
@@ -511,6 +628,8 @@ class Gateway:
             duration_s=time.time() - started,
             streamed=streamed,
             budget_truncated=truncated,
+            usage=used,
+            cache_written=cache_written,
         )
         return status, resp_headers, payload, request_body, streamed
 
@@ -537,6 +656,31 @@ class Gateway:
         )
         return 429, {"Content-Type": "application/json"}, payload, request_body, False
 
+    def _unsupported(
+        self, path: str, reason: str, request_body: dict[str, Any], *, status: int = 400,
+    ) -> tuple[int, dict[str, str], bytes, dict[str, Any], bool]:
+        """Refuse locally, non-retryably: this is not a rate limit or a spent budget."""
+        payload = json.dumps(
+            {
+                "type": "error",
+                "error": {
+                    "message": f"benchy gateway: {reason}",
+                    "type": "benchy_unsupported_request",
+                    "code": "unsupported_request",
+                },
+            }
+        ).encode()
+        self.record(
+            path=path,
+            request_body=request_body,
+            response_payload=payload,
+            status=status,
+            duration_s=0.0,
+            streamed=False,
+            unsupported=reason,
+        )
+        return status, {"Content-Type": "application/json"}, payload, request_body, False
+
     # -- accounting -------------------------------------------------------
 
     def record(
@@ -550,6 +694,9 @@ class Gateway:
         streamed: bool,
         budget_reason: str = "",
         budget_truncated: str = "",
+        unsupported: str = "",
+        usage: Optional[dict[str, int]] = None,
+        cache_written: int = 0,
     ) -> CallRecord:
         prompt_tokens = 0
         completion_tokens = 0
@@ -558,18 +705,20 @@ class Gateway:
             response_json = json.loads(response_payload.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError):
             response_json = {}
-        usage = _complete_usage(response_json.get("usage")) if isinstance(response_json, dict) else None
+        if usage is None and isinstance(response_json, dict):
+            usage = _complete_usage(response_json.get("usage"))
         if usage is None and streamed:
             # SSE body: the final data chunk carries provider usage when the
             # upstream honoured ``stream_options.include_usage``.
             usage = usage_from_sse(response_payload)
         # A local budget rejection never reaches the provider. Otherwise an
         # incomplete usage response is unknown, even with a known tariff.
-        usage_known = usage is not None or bool(budget_reason)
+        local = bool(budget_reason or unsupported)
+        usage_known = usage is not None or local
         if usage is not None:
             prompt_tokens = usage["prompt_tokens"]
             completion_tokens = usage["completion_tokens"]
-        elif not budget_reason and not streamed:
+        elif not local and not streamed:
             # Keep token estimates for admission while marking them as unknown
             # usage in the ledger and report.
             prompt_tokens = estimate_prompt_tokens(
@@ -591,6 +740,9 @@ class Gateway:
             model_ref.input_per_1m,
             model_ref.output_per_1m,
         )
+        # The frozen table has no cache-write rate, so such a call has no price.
+        if cache_written and status_value != CostStatus.KNOWN_FREE.value:
+            status_value = CostStatus.UNKNOWN.value
         price_known = status_value != CostStatus.UNKNOWN.value
         cost = 0.0
         if price_known:
@@ -652,6 +804,10 @@ class Gateway:
             )
             if status >= 400:
                 self.stats.errors += 1
+            if unsupported and status == 400:
+                self.stats.unsupported_reason = unsupported
+            elif 200 <= status < 300:
+                self.stats.unsupported_reason = ""
             if budget_reason or budget_truncated:
                 self.stats.budget_exceeded = True
                 self.stats.budget_reason = budget_reason or budget_truncated
@@ -675,7 +831,7 @@ class Gateway:
                     "trial_id": self.config.trial_id,
                     "model": record.model,
                     "request": {
-                        "messages": request_body.get("messages", []),
+                        "messages": request_body.get("messages", request_body.get("input", [])),
                         "max_tokens": request_body.get("max_tokens"),
                         "stream": bool(request_body.get("stream")),
                     },

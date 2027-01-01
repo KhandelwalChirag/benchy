@@ -23,35 +23,140 @@ class BudgetDenied(RuntimeError):
     """A request cannot safely be admitted."""
 
 
-def prompt_bound(body: dict[str, Any]) -> int:
+class UnsupportedRequest(BudgetDenied):
+    """The request's cost has no safe bound; retrying it cannot help."""
+
+
+# Every field here either cannot change what is billed or is counted by the
+# byte bound and the output cap. Anything else is refused by name: a field
+# nobody reviewed could buy a second model, tool or modality past a hard cap.
+_NEUTRAL = {"model", "stream", "temperature", "top_p", "top_k", "tools", "tool_choice",
+            "metadata", "service_tier", "thinking"}
+_OPENAI = {"parallel_tool_calls", "reasoning", "stream_options", "store", "user",
+           "safety_identifier", "prompt_cache_key", "prompt_cache_retention", "top_logprobs",
+           "client_metadata"}
+_FIELDS = {
+    "chat": _NEUTRAL | _OPENAI | {
+        "messages", "max_tokens", "max_completion_tokens", "n", "stop", "frequency_penalty",
+        "presence_penalty", "seed", "response_format", "reasoning_effort", "logprobs",
+        "verbosity", "logit_bias", "modalities", "functions", "function_call", "usage",
+        "include_reasoning", "enable_thinking", "chat_template_kwargs", "min_p", "top_a",
+        "typical_p", "repetition_penalty", "min_tokens", "stop_token_ids",
+        "include_stop_str_in_output", "skip_special_tokens", "spaces_between_special_tokens",
+        "guided_json", "guided_regex", "guided_choice", "guided_grammar",
+    },
+    # previous_response_id, conversation, prompt and background are left out:
+    # they bill input the gateway never sees, or outlive the request.
+    "responses": _NEUTRAL | _OPENAI | {
+        "input", "instructions", "max_output_tokens", "text", "include", "truncation",
+        "max_tool_calls",
+    },
+    "messages": _NEUTRAL | {
+        "messages", "max_tokens", "system", "stop_sequences", "cache_control",
+        "output_config", "output_format", "context_management",
+    },
+}
+_TIERS = (None, "auto", "default", "standard", "standard_only", "flex")
+_TEXT_PARTS = {"chat": {"text"}, "messages": {"text"},
+               "responses": {"text", "input_text", "output_text", "refusal"}}
+
+
+def _refuse(reason: str) -> None:
+    raise UnsupportedRequest(f"unsupported request: {reason}")
+
+
+def _dicts(value: Any, what: str) -> list[dict[str, Any]]:
+    if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
+        _refuse(f"{what} must be a list of objects")
+    return value
+
+
+def _text_only(content: Any, parts: set[str]) -> None:
+    if content is None or isinstance(content, str):
+        return
+    for part in _dicts(content, "content"):
+        if part.get("type") not in parts:
+            _refuse("multimodal or server-side content cannot be bounded")
+
+
+def _check_messages(body: dict[str, Any], api: str) -> int:
+    """Validate conversation content and return the number of framed items."""
+    if api == "responses":
+        items = body.get("input")
+        if isinstance(items, str):
+            return 1
+        for item in _dicts(items, "input"):
+            kind = item.get("type", "message")
+            if kind == "message":
+                _text_only(item.get("content"), _TEXT_PARTS[api])
+            elif kind in {"function_call_output", "custom_tool_call_output"}:
+                _text_only(item.get("output"), _TEXT_PARTS[api])
+            elif kind == "reasoning" and item.get("encrypted_content"):
+                continue
+            elif kind not in {"function_call", "custom_tool_call"}:
+                _refuse(f"input item {kind!r} refers to content the gateway cannot see")
+        return len(items)
     messages = body.get("messages")
     if not isinstance(messages, list) or not messages:
-        raise BudgetDenied("a text-only messages list is required")
-    allowed = {"model", "messages", "max_tokens", "max_completion_tokens", "temperature",
-               "top_p", "stream", "stream_options", "n", "stop", "frequency_penalty",
-               "presence_penalty", "seed", "tools", "tool_choice", "parallel_tool_calls",
-               "response_format", "reasoning_effort", "logprobs", "top_logprobs"}
-    if set(body) - allowed or body.get("n", 1) != 1:
-        raise BudgetDenied("unsupported request fields or multiple completions")
-    tools = body.get("tools") or []
-    if not isinstance(tools, list) or any(
-        not isinstance(tool, dict) or tool.get("type") != "function" for tool in tools
-    ):
-        raise BudgetDenied("only function tools have bounded token pricing")
-    for message in messages:
-        if not isinstance(message, dict):
-            raise BudgetDenied("invalid message")
+        _refuse("a text-only messages list is required")
+    for message in _dicts(messages, "messages"):
+        if "audio" in message:
+            _refuse("audio cannot be bounded")
+        if api == "chat":
+            _text_only(message.get("content"), _TEXT_PARTS[api])
+            continue
         content = message.get("content")
-        if content is not None and not isinstance(content, str):
-            if not isinstance(content, list) or any(
-                not isinstance(part, dict) or part.get("type") != "text"
-                or not isinstance(part.get("text"), str) for part in content
-            ):
-                raise BudgetDenied("multimodal requests cannot be bounded")
+        if isinstance(content, str):
+            continue
+        for block in _dicts(content, "content"):
+            if block.get("type") == "tool_result":
+                _text_only(block.get("content"), _TEXT_PARTS[api])
+            elif block.get("type") not in {"text", "tool_use", "thinking", "redacted_thinking"}:
+                _refuse("multimodal or server-side content cannot be bounded")
+    if api == "messages":
+        _text_only(body.get("system"), _TEXT_PARTS[api])
+    return len(messages)
+
+
+def _has_cache_control(value: Any) -> bool:
+    if isinstance(value, dict):
+        return "cache_control" in value or any(map(_has_cache_control, value.values()))
+    return isinstance(value, list) and any(map(_has_cache_control, value))
+
+
+def prompt_bound(body: dict[str, Any], api: str = "chat") -> int:
+    unknown = sorted(set(body) - _FIELDS[api])
+    if unknown:
+        _refuse(f"fields with no known cost bound: {', '.join(unknown)}")
+    if body.get("n") not in (None, 1):
+        _refuse("multiple completions")
+    if body.get("modalities") not in (None, ["text"]):
+        _refuse("only the text modality can be bounded")
+    if body.get("service_tier") not in _TIERS:
+        _refuse("paid service tiers are not in the frozen price table")
+    tools = body.get("tools") or []
+    # Anthropic client tools carry no type (or "custom"); typed ones are built in.
+    kinds = {"chat": ("function",), "responses": ("function", "custom"),
+             "messages": (None, "custom")}[api]
+    if any(tool.get("type") not in kinds for tool in _dicts(tools, "tools")):
+        _refuse("only client-side function tools have bounded token pricing")
+    include = body.get("include") or []
+    if any(item not in ("reasoning.encrypted_content", "message.output_text.logprobs")
+           for item in include):
+        _refuse("include may bill server-side results")
+    edits = (body.get("context_management") or {}).get("edits") or []
+    if any(not str(edit.get("type", "")).startswith("clear_") for edit in _dicts(edits, "edits")):
+        _refuse("server-side compaction bills extra model calls")
+    items = _check_messages(body, api)
     # Include tool schemas, names, and framing. This is deliberately larger
     # than the usual token count and can reject requests near the cap.
     size = len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-    return size + 256 + 64 * len(messages)
+    bound = size + 256 + 64 * items
+    if api == "messages":
+        # Tool use adds a hidden system prompt; cache writes bill up to 2x input.
+        bound += 1024 if tools else 0
+        bound *= 2 if _has_cache_control(body) else 1
+    return bound
 
 
 def usd_nano(tokens_in: int, tokens_out: int, input_rate: str, output_rate: str) -> int:
@@ -77,8 +182,10 @@ class BudgetLedger:
     def __init__(self, store: Store, run_id: str, trial_id: str = "", fence: int = 0):
         self.store, self.run_id, self.trial_id, self.fence = store, run_id, trial_id, fence
 
-    def reserve(self, model: ModelRef, body: dict[str, Any], output: int) -> tuple[str, int]:
-        bound = prompt_bound(body)
+    def reserve(
+        self, model: ModelRef, body: dict[str, Any], output: int, api: str = "chat",
+    ) -> tuple[str, int]:
+        bound = prompt_bound(body, api)
         return self.store.reserve_budget_request(
             self.run_id, self.trial_id, self.fence, bound, output,
             model.endpoint_id, model.model_id,
