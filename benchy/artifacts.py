@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from benchy.gateway import redact_tokens
 from benchy.config import Settings
 from benchy.domain import Artifact
 from benchy.hashing import sha256_bytes
@@ -53,6 +54,7 @@ class ArtifactStore:
     def put_bytes(
         self, data: bytes, name: str, media_type: str = "application/octet-stream"
     ) -> Artifact:
+        data = redact_tokens(data)  # a harness may write its gateway token
         digest = sha256_bytes(data)
         target = self.blob_path(digest)
         if not target.exists():

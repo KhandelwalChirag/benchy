@@ -8,6 +8,7 @@ output is available on every command that returns data; exit codes are stable.
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import sys
@@ -20,16 +21,19 @@ from pathlib import Path
 from typing import Any, Optional
 
 from benchy import __version__, build_info
+from benchy.benchmark_sources import cli as benchmark_sources_cli
 from benchy.benchmarks import ensure_builtins, register_local_suite, register_terminal_bench
 from benchy.config import Settings
 from benchy.context import AppContext
 from benchy.costing import display_cost, normalize_status
 from benchy.demo import run_demo, wait_for_run
+from benchy.domain import DEFAULT_MAX_WALL_CLOCK_S
 from benchy.doctor import run_doctor
 from benchy.errors import BenchyError, HandoffBlocked
 from benchy.hashing import canonical_json
 from benchy.launch import dashboard_source, dashboard_url
 from benchy.report import EvidenceService
+from benchy.repo_access import RepoAccessRequired, prompt_for_access
 from benchy.states import RunStatus
 from benchy.suites import SuiteNotFound, list_suites, load_suite, validate_manifest_file
 
@@ -820,11 +824,65 @@ def cmd_ci(args: argparse.Namespace) -> int:
     return EXIT_OK if ok else EXIT_FAILED_MEASUREMENT
 
 
+def _resolve_asking_for_access(context: AppContext, *, interactive: bool, **source: Any) -> Any:
+    """Resolve a source; on a terminal, ask once for private-repo access."""
+
+    def resolve() -> Any:
+        return context.onboarding.resolve_source(
+            project_id=context.project.project_id, **source
+        )
+
+    try:
+        return resolve()
+    except RepoAccessRequired as exc:
+        if not interactive or not prompt_for_access(
+            context.setup().grant_repo_access,
+            exc.repos,
+            ask=input,
+            ask_secret=getpass.getpass,
+            say=print,
+        ):
+            raise
+        return resolve()
+
+
+def cmd_repo_access(args: argparse.Namespace) -> int:
+    context = _local_context(args)
+    try:
+        if args.action == "list":
+            _print({"items": context.onboarding.repo_access.list_access()}, True)
+        elif args.action == "remove":
+            _print(context.onboarding.repo_access.remove(args.repo), True)
+        elif args.gh or args.token_env or args.token_stdin:
+            _print(
+                context.setup().grant_repo_access(
+                    args.repo,
+                    method="gh" if args.gh else "token",
+                    token=sys.stdin.readline() if args.token_stdin else "",
+                    token_env=args.token_env,
+                ),
+                True,
+            )
+        elif not sys.stdin.isatty() or not prompt_for_access(
+            context.setup().grant_repo_access,
+            args.repo,
+            ask=input,
+            ask_secret=getpass.getpass,
+            say=print,
+        ):
+            print("no access saved", file=sys.stderr)
+            return EXIT_USAGE
+        return EXIT_OK
+    finally:
+        context.close()
+
+
 def cmd_harness_scan(args: argparse.Namespace) -> int:
     context = _local_context(args)
     try:
-        source = context.onboarding.resolve_source(
-            project_id=context.project.project_id,
+        source = _resolve_asking_for_access(
+            context,
+            interactive=sys.stdin.isatty() and not args.json,
             repo_url=args.repo,
             commit=args.commit,
             subdir=args.subdir,
@@ -1779,7 +1837,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-usd", type=float, default=5.0)
     p.add_argument("--max-prompt-tokens", type=int, default=2_000_000)
     p.add_argument("--max-completion-tokens", type=int, default=200_000)
-    p.add_argument("--max-seconds", type=int, default=3600)
+    p.add_argument(
+        "--max-seconds",
+        type=int,
+        default=DEFAULT_MAX_WALL_CLOCK_S,
+        help="cap on active execution time for the run; downtime does not count",
+    )
     p.add_argument(
         "--trial-timeout",
         type=int,
@@ -1855,6 +1918,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("run_id")
     p.set_defaults(func=cmd_ci)
 
+    # private repository access
+    access = sub.add_parser("repo-access", help="private repository access")
+    a_sub = access.add_subparsers(required=True, dest="action")
+    for action, text in (
+        ("list", "list saved access"),
+        ("grant", "allow Benchy to read one repository"),
+        ("remove", "forget saved access to a repository"),
+    ):
+        p = a_sub.add_parser(action, help=text)
+        common(p, needs_api=False)
+        p.set_defaults(func=cmd_repo_access)
+        if action != "list":
+            p.add_argument("repo", help="owner/repo or a GitHub link")
+        if action == "grant":
+            how = p.add_mutually_exclusive_group()
+            how.add_argument("--gh", action="store_true", help="use your gh sign-in (your consent)")
+            how.add_argument("--token-env", default="", help="variable holding a fine-grained token")
+            how.add_argument("--token-stdin", action="store_true", help="read the token from stdin")
+
     # harness
     harness = sub.add_parser("harness", help="harness onboarding")
     h_sub = harness.add_subparsers(required=True)
@@ -1910,6 +1992,7 @@ def build_parser() -> argparse.ArgumentParser:
     # benchmarks
     benchmarks = sub.add_parser("benchmarks", help="benchmark catalog")
     b_sub = benchmarks.add_subparsers(required=True)
+    benchmark_sources_cli.add_parsers(b_sub)
     p = b_sub.add_parser("list", help="list benchmark versions")
     common(p)
     p.set_defaults(func=cmd_benchmarks_list)

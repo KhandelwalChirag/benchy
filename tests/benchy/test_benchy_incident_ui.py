@@ -17,6 +17,7 @@ from benchy.onboarding.assistant import (
     SetupAssistant,
 )
 from benchy.states import FailureClass, TrialState, Verdict
+from trial_fixtures import exclude_as_infra
 
 WEB = Path(__file__).resolve().parents[2] / "benchy" / "web"
 APP = (WEB / "assets" / "app.js").read_text(encoding="utf-8")
@@ -161,6 +162,7 @@ def test_approve_action_uses_run_actions_and_records_actor(
     assert incident["status"] == "PROPOSED"
     assert context.store.list_actions(run.run_id) == []
 
+    exclude_as_infra(context, trial.trial_id)  # a scored loss cannot be re-rolled
     approved = api_client.post(
         f"/api/v1/runs/{run.run_id}/actions",
         json={
@@ -210,6 +212,7 @@ def test_actor_defaults_to_local_and_actions_stay_explicit(
         json={"run_id": run.run_id, "trial_id": trial.trial_id},
     ).json()
 
+    exclude_as_infra(context, trial.trial_id)
     quarantined = api_client.post(
         f"/api/v1/runs/{run.run_id}/actions",
         json={

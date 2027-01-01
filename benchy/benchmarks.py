@@ -556,6 +556,21 @@ def _resolve_suite_license(
     return "multiple: " + ", ".join(disclosed), "task.toml metadata (mixed)"
 
 
+def _require_verdict_file(command: str, verdict_file: str) -> str:
+    """Never let a verifier that wrote no verdict pass on its exit code.
+
+    The verifier falls back to the exit status when the reward file is absent,
+    so a test script that stops early with status 0 would score as a pass.
+    """
+    if not verdict_file:
+        return command
+    return (
+        f"{command}; status=$?; if [ ! -s {verdict_file} ]; then "
+        "echo 'benchy: the verifier wrote no verdict file' >&2; exit 70; fi; "
+        "exit $status"
+    )
+
+
 def register_terminal_bench(
     store: Store,
     project_id: str,
@@ -571,6 +586,9 @@ def register_terminal_bench(
     image_build_timeout_s: int = 3600,
     image_builder: Optional[Callable[..., str]] = None,
     progress: Optional[Callable[[dict[str, Any]], None]] = None,
+    image_dir: str | Path | None = None,
+    description: str = "",
+    provenance_extra: Optional[dict[str, Any]] = None,
 ) -> BenchmarkVersion:
     """Register Terminal-Bench 2.x tasks through the v1 loader contract.
 
@@ -591,7 +609,8 @@ def register_terminal_bench(
     missing values are disclosed honestly). ``image_cache`` is ``reuse``
     (default) or ``rebuild``; ``image_visibility`` is ``local`` (default) or
     ``private``, which only prefixes a local tag and never pushes. ``progress``
-    receives per-task build events for async job reporting.
+    receives per-task build events for async job reporting. ``image_dir``
+    selects the release's prebuilt digest-pinned images (see the loader).
     """
     from benchy.verification import (
         build_image,
@@ -632,7 +651,7 @@ def register_terminal_bench(
         # The v1 loader owns task.toml parsing, verifier layout validation,
         # content-addressed image tags, and gold placement. Do not re-invent
         # any of it here.
-        tb_task, gold = load_terminal_bench(task_dir)
+        tb_task, gold = load_terminal_bench(task_dir, image_dir=image_dir)
         task_id = tb_task.task_id
         unsupported = list(tb_task.metadata.get("unsupported_features") or [])
         if unsupported:
@@ -652,6 +671,10 @@ def register_terminal_bench(
         verification["command"] = str(
             verification.get("verify_command") or "bash /tests/test.sh"
         )
+        if image_dir is not None:
+            verification["command"] = _require_verdict_file(
+                verification["command"], str(verification.get("verdict_file") or "")
+            )
         verification["timeout_s"] = int(
             verification.get("timeout_seconds")
             or verification.get("timeout_s")
@@ -831,7 +854,8 @@ def register_terminal_bench(
         version=version,
         source="terminal-bench",
         license=suite_license,
-        description="Terminal-Bench task subset (artifact mode, separate verifier).",
+        description=description
+        or "Terminal-Bench task subset (artifact mode, separate verifier).",
     )
     store.save_benchmark(benchmark)
     version_obj = BenchmarkVersion(
@@ -859,6 +883,7 @@ def register_terminal_bench(
                 "namespace": image_namespace,
                 "pushed": False,
             },
+            **(provenance_extra or {}),
         },
         health="unknown",
     )

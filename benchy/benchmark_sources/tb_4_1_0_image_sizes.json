@@ -1,0 +1,338 @@
+{
+ "measure": "compressed linux/amd64 size",
+ "release": "v4.1.0",
+ "source": "https://hub.docker.com/v2/repositories/harborframework/terminal-bench/tags",
+ "tasks": {
+  "atrx-vep-crispr": {
+   "environment": 678126404,
+   "sidecars": null,
+   "verifier": 749870476
+  },
+  "batched-eval-parity": {
+   "environment": 85857489,
+   "sidecars": null,
+   "verifier": 191689361
+  },
+  "biped-contact-dynamics": {
+   "environment": 222622473,
+   "sidecars": null,
+   "verifier": 321112511
+  },
+  "bun-sourcemap-leak": {
+   "environment": 107465194,
+   "sidecars": null,
+   "verifier": 279274652
+  },
+  "cad-model": {
+   "environment": 43369682,
+   "sidecars": null,
+   "verifier": 225309094
+  },
+  "cargo-flight-dispatch": {
+   "environment": 44370869,
+   "sidecars": null,
+   "verifier": 162654667
+  },
+  "coq-block-bound": {
+   "environment": 1306003829,
+   "sidecars": null,
+   "verifier": 1470637486
+  },
+  "ctr-optimization": {
+   "environment": 146357751,
+   "sidecars": 135509509,
+   "verifier": 200747929
+  },
+  "cumulative-layout-shift": {
+   "environment": 676801563,
+   "sidecars": 564345821,
+   "verifier": 1377776087
+  },
+  "data-anonymization": {
+   "environment": 212812937,
+   "sidecars": null,
+   "verifier": 302855648
+  },
+  "distributed-dedup": {
+   "environment": 652738362,
+   "sidecars": null,
+   "verifier": 846268214
+  },
+  "embedding-drift-monitor": {
+   "environment": 98380838,
+   "sidecars": null,
+   "verifier": 230510936
+  },
+  "fin-saccr-rwa": {
+   "environment": 45442168,
+   "sidecars": null,
+   "verifier": 141689085
+  },
+  "foodstuff-beta-activity": {
+   "environment": 70392339,
+   "sidecars": null,
+   "verifier": 144260284
+  },
+  "formal-crypto": {
+   "environment": 2220932561,
+   "sidecars": null,
+   "verifier": 2428791965
+  },
+  "fp8-rmsnorm-gemm": {
+   "environment": 6469456300,
+   "sidecars": null,
+   "verifier": 6463605505
+  },
+  "freecad-impeller": {
+   "environment": 1086334067,
+   "sidecars": null,
+   "verifier": 1294737967
+  },
+  "freecad-platform-drawing": {
+   "environment": 1087404970,
+   "sidecars": null,
+   "verifier": 1294802900
+  },
+  "freecad-spring-clip": {
+   "environment": 1086325234,
+   "sidecars": null,
+   "verifier": 1293597649
+  },
+  "freight-dispatch-shift": {
+   "environment": 115208550,
+   "sidecars": 43041423,
+   "verifier": 243818761
+  },
+  "glycan-ms2-elucidation": {
+   "environment": 91373672,
+   "sidecars": null,
+   "verifier": 158504407
+  },
+  "gsea-proteomics": {
+   "environment": 357682402,
+   "sidecars": null,
+   "verifier": 142240619
+  },
+  "heat-pump-warranty": {
+   "environment": 85974113,
+   "sidecars": 265060787,
+   "verifier": 137541004
+  },
+  "hof-topology-interpenetration": {
+   "environment": 61329513,
+   "sidecars": null,
+   "verifier": 141474046
+  },
+  "html-js-filter": {
+   "environment": 72960095,
+   "sidecars": null,
+   "verifier": 1107645011
+  },
+  "interleaved-vigenere": {
+   "environment": 45952152,
+   "sidecars": null,
+   "verifier": 174789810
+  },
+  "intrastat-meldung": {
+   "environment": 88461892,
+   "sidecars": 420027125,
+   "verifier": 150388803
+  },
+  "jax-speedrun-gpu": {
+   "environment": 7330663887,
+   "sidecars": null,
+   "verifier": 7406904815
+  },
+  "ks-solver-cpp": {
+   "environment": 132510736,
+   "sidecars": null,
+   "verifier": 368461012
+  },
+  "kv-live-surgery": {
+   "environment": 232436639,
+   "sidecars": 28731165,
+   "verifier": 137794137
+  },
+  "lake-temp-glm": {
+   "environment": 438779949,
+   "sidecars": null,
+   "verifier": 518884292
+  },
+  "layout-config-recreation": {
+   "environment": 2100726217,
+   "sidecars": null,
+   "verifier": 2199665304
+  },
+  "layout-config-recreation2": {
+   "environment": 542989237,
+   "sidecars": null,
+   "verifier": 630823745
+  },
+  "legacy-utility-triage": {
+   "environment": 131512428,
+   "sidecars": 982959482,
+   "verifier": 138317071
+  },
+  "live-database-cutover": {
+   "environment": 118179116,
+   "sidecars": 1099231901,
+   "verifier": 387519687
+  },
+  "math-eval-grader": {
+   "environment": 6269867872,
+   "sidecars": null,
+   "verifier": 179939271
+  },
+  "medical-claims-processing": {
+   "environment": 113491735,
+   "sidecars": 1480250871,
+   "verifier": 180263621
+  },
+  "mp-checkpoint-consolidation": {
+   "environment": 627133567,
+   "sidecars": null,
+   "verifier": 339157190
+  },
+  "music-harmony": {
+   "environment": 45583889,
+   "sidecars": null,
+   "verifier": 200162900
+  },
+  "mvcc-lsm-compaction": {
+   "environment": 150530811,
+   "sidecars": null,
+   "verifier": 257921955
+  },
+  "nextjs-performance": {
+   "environment": 374778496,
+   "sidecars": 78892869,
+   "verifier": 1315672229
+  },
+  "ontology-kg-querying": {
+   "environment": 65898549,
+   "sidecars": null,
+   "verifier": 173937576
+  },
+  "payments-pipeline-fix": {
+   "environment": 86881950,
+   "sidecars": 144395261,
+   "verifier": 138971741
+  },
+  "photonic-waveguide-routing": {
+   "environment": 122010276,
+   "sidecars": null,
+   "verifier": 180045914
+  },
+  "pretrain-shard-corruption": {
+   "environment": 340756271,
+   "sidecars": null,
+   "verifier": 387646768
+  },
+  "production-planning": {
+   "environment": 67904035,
+   "sidecars": null,
+   "verifier": 164776620
+  },
+  "protein-autointerp-disulfide": {
+   "environment": 79646147,
+   "sidecars": null,
+   "verifier": 143546199
+  },
+  "react-lead-form": {
+   "environment": 122105623,
+   "sidecars": null,
+   "verifier": 293779291
+  },
+  "retro-console-soc": {
+   "environment": 519100447,
+   "sidecars": null,
+   "verifier": 633752426
+  },
+  "risk-scorer-replay": {
+   "environment": 46275761,
+   "sidecars": null,
+   "verifier": 246050281
+  },
+  "roy-polymorph-cn": {
+   "environment": 300199498,
+   "sidecars": null,
+   "verifier": 169266864
+  },
+  "rs-archive-clone": {
+   "environment": 51633275,
+   "sidecars": null,
+   "verifier": 264104520
+  },
+  "satb-audio-transcription": {
+   "environment": 225848477,
+   "sidecars": null,
+   "verifier": 147003014
+  },
+  "session-window-debug": {
+   "environment": 88078769,
+   "sidecars": null,
+   "verifier": 174765756
+  },
+  "sglang-qwen-burst": {
+   "environment": 621525802,
+   "sidecars": null,
+   "verifier": 722554814
+  },
+  "shadow-relay": {
+   "environment": 106631726,
+   "sidecars": null,
+   "verifier": 184057916
+  },
+  "sound-change-cascade": {
+   "environment": 81929320,
+   "sidecars": null,
+   "verifier": 143560775
+  },
+  "takens-embedding-lean": {
+   "environment": 3790213250,
+   "sidecars": null,
+   "verifier": 3818314174
+  },
+  "telecom-entity-resolution": {
+   "environment": 114543122,
+   "sidecars": null,
+   "verifier": 180041377
+  },
+  "uefi-bootkit": {
+   "environment": 109752837,
+   "sidecars": null,
+   "verifier": 208010937
+  },
+  "vba-userform-port": {
+   "environment": 122391562,
+   "sidecars": null,
+   "verifier": 545986148
+  },
+  "vf2-speedup-networkx": {
+   "environment": 542340077,
+   "sidecars": null,
+   "verifier": 174697224
+  },
+  "vllm-deepseek-streaming": {
+   "environment": 1346331661,
+   "sidecars": null,
+   "verifier": 1337670966
+  },
+  "vpp-loss-divergence": {
+   "environment": 729625372,
+   "sidecars": null,
+   "verifier": 858623283
+  },
+  "wal-recovery-ordering": {
+   "environment": 44265303,
+   "sidecars": null,
+   "verifier": 173124387
+  },
+  "wdm-design": {
+   "environment": 591074165,
+   "sidecars": null,
+   "verifier": 492485131
+  }
+ },
+ "unit": "bytes"
+}

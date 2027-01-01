@@ -823,7 +823,7 @@ class TrialExecutor:
             "instruction": task.instruction,
             "model": model.model_id,
             "base_url": gateway.base_url,
-            "api_key": "benchy-gateway",
+            "api_key": gateway.token,
             "max_steps": str(bound_for_manifest(manifest.manifest)[0]),
             "workdir": workdir,
             "task_dir": workdir,
@@ -837,7 +837,7 @@ class TrialExecutor:
             "BENCHY_MAX_STEPS": values["max_steps"],
             "BENCHY_BASE_URL": gateway.base_url,
             "OPENAI_API_BASE": gateway.base_url,
-            "OPENAI_API_KEY": "benchy-gateway",
+            "OPENAI_API_KEY": gateway.token,
         }
         for key, value in (entry.get("env") or {}).items():
             env[str(key)] = _substitute(str(value), values)
@@ -1117,7 +1117,7 @@ class TrialExecutor:
             gateway.base_url.rstrip("/") + "/chat/completions",
             data=json.dumps(body).encode("utf-8"),
             method="POST",
-            headers={"Content-Type": "application/json", "Authorization": "Bearer benchy-gateway"},
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {gateway.token}"},
         )
         with urllib.request.urlopen(request, timeout=60) as response:
             return json.loads(response.read().decode("utf-8"))

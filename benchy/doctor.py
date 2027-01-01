@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import socket
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import urllib.request
@@ -50,10 +52,164 @@ DASHBOARD_IDENTITY_TIMEOUT_S = 1.5
 _WILDCARD_HOSTS = {"", "0.0.0.0", "*", "::", "[::]", "localhost"}
 
 
+# The same states and container check as install.sh; tests/launch keeps the two
+# in step.
+SANDBOX_CHECK_IMAGE = "busybox:stable"
+SANDBOX_CHECK_SCRIPT = (
+    "p=$(cat /sys/fs/cgroup/pids.max 2>/dev/null || cat /sys/fs/cgroup/pids/pids.max); "
+    "m=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || "
+    "cat /sys/fs/cgroup/memory/memory.limit_in_bytes); "
+    '[ "$p" = 128 ] && [ "$m" = 268435456 ] && '
+    "grep -q host.docker.internal /etc/hosts && echo benchy-sandbox-ok"
+)
+SANDBOX_CHECK_FLAGS = (
+    "--cap-drop", "ALL",
+    "--cap-add", "DAC_OVERRIDE",
+    "--cap-add", "CHOWN",
+    "--cap-add", "FOWNER",
+    "--cap-add", "SETUID",
+    "--cap-add", "SETGID",
+    "--security-opt", "no-new-privileges",
+    "--pids-limit", "128",
+    "--memory", "256m",
+    "--cpus", "1",
+    "--add-host", "host.docker.internal:host-gateway",
+)
+DOCKER_DOCS = "https://docs.docker.com/engine/install/"
+
+
 def docker_reachable() -> bool:
     from benchy.execution.factory import docker_available
 
     return docker_available()
+
+
+def _docker_command(*args: str, timeout: int = 15) -> tuple[int, str]:
+    """Run ``docker``; (exit code, combined output). Never raises."""
+    try:
+        proc = subprocess.run(
+            ["docker", *args], capture_output=True, text=True, errors="replace", timeout=timeout
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, str(exc)
+    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+
+def _is_wsl() -> bool:
+    try:
+        return "microsoft" in Path("/proc/version").read_text(encoding="utf-8").lower()
+    except OSError:
+        return False
+
+
+def _group_state() -> tuple[bool, bool]:
+    """(listed in the group database, active in this process) for ``docker``."""
+    try:
+        import grp
+        import pwd
+
+        group = grp.getgrnam("docker")
+        user = pwd.getpwuid(os.getuid())
+        listed = user.pw_name in group.gr_mem or user.pw_gid == group.gr_gid
+        active = group.gr_gid in os.getgroups() or os.getgid() == group.gr_gid
+    except (ImportError, KeyError, OSError):
+        return False, False
+    return listed, active
+
+
+def diagnose_docker() -> tuple[str, str]:
+    """Why Docker is unusable, as (state, exact fix). Read-only."""
+    path = shutil.which("docker")
+    error = ""
+    if path:
+        error = _docker_command("info", "--format", "{{.ServerVersion}}")[1]
+    wsl = _is_wsl()
+    desktop_exe = os.environ.get(
+        "BENCHY_DESKTOP_EXE", "/mnt/c/Program Files/Docker/Docker/Docker Desktop.exe"
+    )
+    windows_shim = wsl and (path or "").startswith("/mnt/")
+    if (
+        wsl
+        and not shutil.which("dockerd")
+        and Path(desktop_exe).exists()
+        and (not path or windows_shim or "could not be found in this WSL" in error)
+    ):
+        return "desktop-integration", (
+            "start Docker Desktop and enable this distro under Settings > Resources > "
+            "WSL integration"
+        )
+    install = f"run `bash install.sh` from the Benchy checkout, or see {DOCKER_DOCS}"
+    if sys.platform == "darwin":
+        return (
+            "missing" if not path else "stopped",
+            "install and start Docker Desktop, OrbStack, or Colima, then check `docker info`",
+        )
+    if not path or windows_shim:
+        return "missing", install
+    if os.environ.get("DOCKER_HOST"):
+        return "remote", "DOCKER_HOST is not reachable; fix or unset it"
+    if "podman" in _docker_command("--version")[1].lower():
+        return "podman", f"`docker` is Podman, which is not verified; install Docker Engine: {DOCKER_DOCS}"
+    haystack = f"{os.path.realpath(path)} {error}"
+    if any(
+        marker in haystack
+        for marker in ("docker-desktop", ".docker/desktop", "dockerDesktopLinuxEngine")
+    ):
+        return "desktop-stopped", "start Docker Desktop and wait until it is running"
+    if "/run/user/" in error:
+        return "rootless-stopped", "systemctl --user start docker"
+    if "permission denied" in error:
+        listed, active = _group_state()
+        if not listed:
+            return "permission", (
+                'sudo usermod -aG docker "$USER", then log in again '
+                "(docker group membership is root-equivalent)"
+            )
+        if not active:
+            return "group-inactive", "run `newgrp docker` or open a new terminal"
+        return "unknown", "check the ownership of the Docker socket; see `docker info`"
+    if any(
+        marker in error
+        for marker in (
+            "Cannot connect to the Docker daemon",
+            "failed to connect to the docker API",
+            "Is the docker daemon running",
+        )
+    ):
+        if not shutil.which("dockerd"):
+            return "missing", install
+        if Path("/run/systemd/system").is_dir():
+            return "stopped", "sudo systemctl enable --now docker"
+        return "stopped", "sudo service docker start"
+    return "unknown", "run `docker info` to see the error"
+
+
+def docker_sandbox_problem() -> str | None:
+    """Run the installer's container check; None when it passes or cannot run.
+
+    It never pulls: without the image (runtime setup was skipped) there is
+    nothing to report beyond reachability.
+    """
+    image = os.environ.get("BENCHY_CHECK_IMAGE", SANDBOX_CHECK_IMAGE)
+    if _docker_command("image", "inspect", image)[0] != 0:
+        return None
+    network = f"benchy-check-doctor-{os.getpid()}"
+    code, output = _docker_command("network", "create", "--driver", "bridge", network)
+    if code != 0:
+        return "Docker cannot create a bridge network: " + output.strip()[-300:]
+    try:
+        code, output = _docker_command(
+            "run", "--rm", "--pull", "never", "--network", network, *SANDBOX_CHECK_FLAGS,
+            image, "sh", "-c", SANDBOX_CHECK_SCRIPT, timeout=60,
+        )
+    finally:
+        _docker_command("network", "rm", network)
+    if code == 0 and "benchy-sandbox-ok" in output:
+        return None
+    return (
+        "the sandbox container check failed (limits, bridge network, or host gateway): "
+        + (output.strip()[-300:] or f"exit {code}")
+    )
 
 
 def port_available(host: str, port: int) -> bool:
@@ -210,15 +366,25 @@ def _python_check() -> dict[str, Any]:
     return _check("python", FAIL, f"Python {current} is older than {required}")
 
 
-def _docker_check(runtime: str, reachable: bool) -> dict[str, Any]:
+def _docker_check(
+    runtime: str,
+    reachable: bool,
+    diagnosis: tuple[str, str] | None = None,
+    sandbox_problem: str | None = None,
+) -> dict[str, Any]:
     normalized = (runtime or "auto").lower()
+    why = f" ({diagnosis[0]}). Fix: {diagnosis[1]}" if diagnosis else ""
     if normalized in {"auto", "docker"}:
+        if reachable and sandbox_problem:
+            return _check(
+                "docker", FAIL, f"Docker is reachable but {sandbox_problem}"
+            )
         if reachable:
             return _check("docker", PASS, "Docker is reachable; isolated scored runs are available")
         return _check(
             "docker",
             FAIL,
-            "Docker is not reachable; isolated scored runs need Docker. "
+            f"Docker is not reachable{why}; isolated scored runs need Docker. "
             "Set BENCHY_RUNTIME=process explicitly to accept the non-isolated runtime",
         )
     if normalized in {"process", "local"}:
@@ -442,11 +608,18 @@ def run_doctor(
     home_probe: Callable[[Path], bool] | None = None,
     model_probe: Callable[[Settings], dict[str, Any]] | None = None,
     build_probe: Callable[[], dict[str, Any]] | None = None,
+    diagnosis_probe: Callable[[], tuple[str, str]] | None = None,
+    sandbox_probe: Callable[[], str | None] | None = None,
 ) -> dict[str, Any]:
     """Run all checks. Probes are injectable so tests never touch the network."""
     runtime = (settings.runtime or "auto").lower()
     host = settings.host or "127.0.0.1"
     port = int(settings.port)
+    # An injected docker probe replaces the real daemon, so the follow-up
+    # probes must not reach for it either.
+    injected = docker_probe is not None
+    diagnosis_probe = diagnosis_probe or (None if injected else diagnose_docker)
+    sandbox_probe = sandbox_probe or (None if injected else docker_sandbox_problem)
     docker_probe = docker_probe or docker_reachable
     port_probe = port_probe or port_available
     identity_probe = identity_probe or dashboard_identity
@@ -463,9 +636,13 @@ def run_doctor(
     identity = False if available else identity_probe(host, port)
     own_dashboard = bool(identity)
     served_home = served_home_probe(host, port) if own_dashboard else None
+    reachable = bool(docker_probe())
+    needs_docker = runtime in {"auto", "docker"}
+    diagnosis = diagnosis_probe() if needs_docker and not reachable and diagnosis_probe else None
+    problem = sandbox_probe() if needs_docker and reachable and sandbox_probe else None
     checks = [
         _python_check(),
-        _docker_check(runtime, bool(docker_probe())),
+        _docker_check(runtime, reachable, diagnosis, problem),
         _port_check(host, port, available, identity, served_home, settings.home),
         _home_check(settings.home, bool(home_probe(settings.home))),
         _models_check(model_probe(settings)),

@@ -13,12 +13,13 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 from benchy.config import Settings
 from benchy.domain import SandboxGroupRecord
-from benchy.errors import BenchyError
+from benchy.errors import BenchyError, Conflict
 from benchy.execution.base import (
     ExecResult,
     GroupStats,
@@ -35,6 +36,21 @@ from benchy.execution.base import (
 from benchy.hashing import hash_tree
 from benchy.ids import new_id
 from benchy.store import Store
+
+
+def _can_bind(host: str) -> bool:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind((host, 0))
+        return True
+    except OSError:
+        return False
+
+
+class RuntimeUnavailable(Conflict):
+    """The sandbox runtime is missing; nothing may execute without it."""
+
+    code = "RUNTIME_UNAVAILABLE"
 
 
 def docker_available() -> bool:
@@ -242,8 +258,8 @@ class GroupManager:
         self.settings = settings
         self.store = store
         self.runtime = (runtime or settings.runtime or "auto").lower()
-        self._docker_checked = False
         self._docker_ok = False
+        self._docker_probed_at: float | None = None
         self._docker_provider = None
         self._limiters: dict[str, Any] = {}
         self._harness_locks: dict[str, threading.Lock] = {}
@@ -261,17 +277,38 @@ class GroupManager:
 
     @property
     def driver(self) -> str:
-        if self.runtime == "docker":
-            return "docker"
-        if self.runtime == "simulated":
+        # Host execution only when explicitly selected. `auto` (and anything
+        # unrecognised) means Docker: never fall back silently.
+        if self.runtime in {"simulated", "process", "local"}:
             return "process"
-        if self.runtime in {"process", "local"}:
-            return "process"
-        # auto
-        if not self._docker_checked:
-            self._docker_checked = True
+        return "docker"
+
+    def runtime_problem(self) -> str | None:
+        """Why nothing can execute right now, or None.
+
+        Probes are cached briefly (30s when reachable, 2s when not) so the
+        worker can ask before every claim and still notice Docker coming back.
+        """
+        if self.driver != "docker":
+            return None
+        stamp = time.monotonic()
+        ttl = 30.0 if self._docker_ok else 2.0
+        if self._docker_probed_at is None or stamp - self._docker_probed_at >= ttl:
             self._docker_ok = docker_available()
-        return "docker" if self._docker_ok else "process"
+            self._docker_probed_at = stamp
+        if self._docker_ok:
+            return None
+        return (
+            f"Docker is required (BENCHY_RUNTIME={self.runtime}) but the daemon is not "
+            "reachable, so nothing was run. Start Docker and retry, or set "
+            "BENCHY_RUNTIME=process to run on this host with no sandbox (not a security "
+            "boundary; trusted code only)."
+        )
+
+    def require_runtime(self) -> None:
+        problem = self.runtime_problem()
+        if problem:
+            raise RuntimeUnavailable(problem)
 
     @property
     def isolated(self) -> bool:
@@ -299,6 +336,9 @@ class GroupManager:
         except (OSError, subprocess.SubprocessError):
             desktop = False
         if desktop:
+            # Docker Desktop's host-gateway traffic arrives through its VM
+            # proxy, not on an address we can name, so this has to listen on
+            # every interface. The per-gateway token is the protection.
             return "0.0.0.0", "host.docker.internal"
         try:
             from benchy.kernel.exec.local_docker import (
@@ -327,6 +367,10 @@ class GroupManager:
                     advertise = candidate
         except (OSError, subprocess.SubprocessError):
             advertise = ""
+        if advertise and _can_bind(advertise):
+            # Native engine: only the egress bridge needs to reach the gateway.
+            return advertise, advertise
+        # No bindable bridge address (e.g. rootless): the token is the protection.
         return "0.0.0.0", advertise or "host.docker.internal"
 
     def _docker(self):
@@ -543,6 +587,7 @@ class GroupManager:
         harness_source_subdir: str = ".",
         requires_patch: bool = False,
     ) -> Any:
+        self.require_runtime()
         group_id = new_id("grp")
         network_policy, hardening = self._policy_for(
             purpose=purpose, environment=dict(environment or {}),

@@ -21,9 +21,10 @@ from benchy.errors import Conflict
 from benchy.execution.base import LocalGroup, SandboxError, build_fsdiff, snapshot_tree
 from benchy.execution.factory import GroupManager
 from benchy.fake_model import FakeModel
-from benchy.gateway import Gateway, GatewayConfig
+from benchy.gateway import Gateway, GatewayConfig, redact_tokens
 from benchy.harness_budget import budget_from_manifest, has_floor
 from benchy.hashing import hash_tree, sha256_json
+from benchy.repo_access import source_tree_hash
 from benchy.states import FailureClass
 
 REQUIRED_GATES = (
@@ -90,7 +91,7 @@ class HarnessGateRunner:
         self.driver = self.groups.driver
         self.artifacts = artifacts
         self.fake_model = fake_model
-        if self.driver == "process" and resolved_runtime == "auto":
+        if resolved_runtime == "auto" and self.groups.runtime_problem():
             # `auto` must never silently execute a cloned harness on the host.
             # Docker is the isolation boundary; process mode is an explicit
             # operator decision.
@@ -297,7 +298,7 @@ class HarnessGateRunner:
             # no task mutation: the harness repo tree hash is unchanged
             started = time.time()
             try:
-                current_tree = hash_tree(Path(source.local_path))
+                current_tree = source_tree_hash(Path(source.local_path))
                 unchanged = current_tree == source.tree_hash or not source.tree_hash
                 detail = (
                     "task/verifier repository tree is unchanged"
@@ -530,7 +531,7 @@ class HarnessGateRunner:
                 "instruction": instruction,
                 "model": "fixture-model",
                 "base_url": gateway.base_url,
-                "api_key": "benchy-gateway",
+                "api_key": gateway.token,
                 "max_steps": max_steps,
                 "workdir": workdir,
                 "task_dir": workdir,
@@ -545,7 +546,7 @@ class HarnessGateRunner:
                 "BENCHY_MODEL": "fixture-model",
                 "BENCHY_MAX_STEPS": max_steps,
                 "OPENAI_API_BASE": gateway.base_url,
-                "OPENAI_API_KEY": "benchy-gateway",
+                "OPENAI_API_KEY": gateway.token,
             }
             for key, value in (entry.get("env") or {}).items():
                 text = str(value)
@@ -601,6 +602,11 @@ class HarnessGateRunner:
                 if not result.ok:
                     detail_lines.append(f"harness exited non-zero: {result.exit_code}")
             log = "\n".join(detail_lines) + f"\noutput:\n{output[-6000:]}"
-            return {"ok": ok, "log": log, "output": output, "calls": calls}
+            return {
+                "ok": ok,
+                "log": redact_tokens(log),
+                "output": redact_tokens(output),
+                "calls": calls,
+            }
         finally:
             gateway.stop()

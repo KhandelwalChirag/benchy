@@ -69,7 +69,7 @@ def record_exclusion(
         kind="exclusion",
     )
     evidence["exclusion"] = artifact.sha256
-    store.set_trial_state(
+    if not store.set_trial_state(
         trial.trial_id,
         TrialState.DEAD,
         excluded=True,
@@ -77,7 +77,8 @@ def record_exclusion(
         failure_class=failure_class,
         exclude_reason=reason,
         evidence=evidence,
-    )
+    ):
+        return dict(trial.evidence or {})  # scored in the meantime: it stands
     store.append_event(
         run,
         "trial.excluded",

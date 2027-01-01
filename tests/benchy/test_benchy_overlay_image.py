@@ -465,8 +465,7 @@ def test_overlay_runtime_zone_is_contributed_read_only_to_the_trial(context, mon
     sandbox = _RecordingSandbox()
     provider = _RecordingProvider(sandbox)
     manager = GroupManager(context.settings, context.store, runtime="docker")
-    manager._docker_checked = True
-    manager._docker_ok = True
+    monkeypatch.setattr(manager, "require_runtime", lambda: None)  # daemon is faked
     monkeypatch.setattr(manager, "_docker", lambda: provider)
     monkeypatch.setattr(
         manager, "_policy_for", lambda **kwargs: (_FakePolicy(), _FakeHardening())

@@ -17,7 +17,7 @@ from benchy import build_info
 from benchy.artifacts import ArtifactStore
 from benchy.config import Settings
 from benchy.errors import Conflict
-from benchy.execution.factory import GroupManager
+from benchy.execution.factory import GroupManager, RuntimeUnavailable
 from benchy.executor import TrialExecutor
 from benchy.hashing import now, now_at_least
 from benchy.recovery import record_exclusion
@@ -26,8 +26,66 @@ from benchy.states import FailureClass, RunStatus, TrialState
 from benchy.store import Claim, Store
 
 
+class _ActiveClock:
+    """Charge each run the time this worker is actively executing it.
+
+    A run is charged once however many of its trials are in flight, in small
+    durable increments, so downtime is never counted. A killed process loses at
+    most the time since the last increment: about one second while the worker
+    loop is free, and never more than one heartbeat interval. A single increment
+    is capped at ``max_gap_s`` so a frozen or suspended process cannot charge
+    the whole gap.
+    """
+
+    FLUSH_EVERY_S = 1.0
+
+    def __init__(self, store: Store, max_gap_s: float):
+        self.store = store
+        self.max_gap_s = max_gap_s
+        self._lock = threading.Lock()
+        self._runs: dict[str, list[float]] = {}  # run_id -> [in flight, mark]
+
+    def enter(self, run_id: str) -> None:
+        with self._lock:
+            entry = self._runs.setdefault(run_id, [0, time.monotonic()])
+            entry[0] += 1
+
+    def exit(self, run_id: str) -> None:
+        with self._lock:
+            entry = self._runs.get(run_id)
+            if entry is None:
+                return
+            self._charge(run_id, entry, min_s=0.0)
+            entry[0] -= 1
+            if entry[0] <= 0:
+                del self._runs[run_id]
+
+    def flush(self) -> None:
+        with self._lock:
+            for run_id, entry in self._runs.items():
+                self._charge(run_id, entry, min_s=self.FLUSH_EVERY_S)
+
+    def _charge(self, run_id: str, entry: list[float], *, min_s: float) -> None:
+        stamp = time.monotonic()
+        elapsed = stamp - entry[1]
+        if elapsed < min_s:
+            return
+        try:
+            self.store.add_active_time(run_id, min(elapsed, self.max_gap_s))
+        except Exception:  # noqa: BLE001 - keep the mark and charge it next time
+            return
+        entry[1] = stamp
+
+
 class _Heartbeat:
-    def __init__(self, store: Store, claim: Claim, interval_s: float):
+    def __init__(
+        self,
+        store: Store,
+        claim: Claim,
+        interval_s: float,
+        on_beat: Optional[Callable[[], None]] = None,
+    ):
+        self.on_beat = on_beat
         self.store = store
         self.claim = claim
         self.interval_s = max(0.2, interval_s)
@@ -41,6 +99,8 @@ class _Heartbeat:
 
     def _run(self) -> None:
         while not self._stop.wait(self.interval_s):
+            if self.on_beat is not None:
+                self.on_beat()
             ok = self.store.heartbeat(
                 self.claim.lease.lease_id,
                 self.claim.lease.fence,
@@ -99,6 +159,9 @@ class Worker:
         self._setup_inflight: dict[str, threading.Thread] = {}
         self._guard = threading.Lock()
         self._recovered = False
+        self._clock = _ActiveClock(store, max(60.0, float(settings.heartbeat_s) * 2))
+        self._runtime_blocked: Optional[str] = None
+        self._blocked_runs: set[str] = set()
         self.cycles = 0
         self.executed = 0
         self.setup_jobs_served = 0
@@ -204,10 +267,12 @@ class Worker:
         self.service_preempt_requests()
         self.service_setup_jobs()
         self.expire_leases()
+        self._clock.flush()
         self.enforce_deadlines()
         started = 0
         max_workers = max(1, self.settings.max_workers)
-        while not self._stop.is_set():
+        runtime_ready = self._check_runtime()
+        while runtime_ready and not self._stop.is_set():
             with self._guard:
                 self._reap_threads()
                 if len(self._inflight) >= max_workers:
@@ -231,6 +296,29 @@ class Worker:
             started += 1
         self.finalize_terminal_runs()
         return started
+
+    def _check_runtime(self) -> bool:
+        """Claim nothing while the sandbox runtime is missing.
+
+        Trials stay queued (no attempt, retry or time budget is consumed) and
+        each waiting run records why, once.
+        """
+        waiting = self.store.runs_awaiting_execution()
+        problem = self.groups.runtime_problem() if waiting else None
+        self._runtime_blocked = problem
+        if problem is None:
+            self._blocked_runs.clear()
+            return True
+        for run_id in waiting:
+            if run_id in self._blocked_runs:
+                continue
+            self.store.append_event(
+                run_id,
+                "health.gate",
+                {"level": "critical", "code": "RUNTIME_UNAVAILABLE", "detail": problem},
+            )
+            self._blocked_runs.add(run_id)
+        return False
 
     def _reap_threads(self) -> None:
         finished = [key for key, thread in self._inflight.items() if not thread.is_alive()]
@@ -361,10 +449,12 @@ class Worker:
 
     def _run_claim(self, claim: Claim) -> None:
         trial_id = claim.trial.trial_id
+        self._clock.enter(claim.trial.run_id)
         heartbeat = _Heartbeat(
             self.store,
             claim,
             interval_s=min(self.settings.heartbeat_s, max(2, self.settings.lease_ttl_s // 3)),
+            on_beat=self._clock.flush,
         ).start()
         try:
             if not self._run_started(claim.trial.run_id):
@@ -400,6 +490,7 @@ class Worker:
                 pass
         finally:
             heartbeat.stop()
+            self._clock.exit(claim.trial.run_id)
             try:
                 self.store.release_lease(claim.lease.lease_id, fence=claim.lease.fence)
                 self.store.append_event(
@@ -898,6 +989,8 @@ class Worker:
                     if trial.state is TrialState.PENDING
                 ]
                 setup_pending = self.store.list_setup_jobs(status="queued", limit=1)
+                if self._runtime_blocked and not setup_pending:
+                    raise RuntimeUnavailable(self._runtime_blocked)
                 if not pending and not setup_pending:
                     break
             for thread in threads:

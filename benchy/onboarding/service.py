@@ -30,6 +30,13 @@ from benchy.onboarding.assistant import (
 from benchy.onboarding.classify import decide
 from benchy.onboarding.gates import GateOutcome, HarnessGateRunner
 from benchy.onboarding.scanner import detect_license, scan
+from benchy.repo_access import (
+    RepoAccess,
+    lookup_ref,
+    parse_ls_remote,
+    parse_repo_link,
+    source_tree_hash,
+)
 from benchy.states import AgentRunStatus, ManifestStatus
 from benchy.store import Store
 
@@ -134,6 +141,7 @@ class OnboardingService:
         self.groups = groups
         self.fake_model = fake_model
         self.runtime = runtime or settings.runtime
+        self.repo_access = RepoAccess(settings.home)
 
     # -- source -----------------------------------------------------------
 
@@ -150,6 +158,10 @@ class OnboardingService:
         repo_url = repo_url.strip()
         if not repo_url:
             raise ValidationError("repo_url is required", fields={"repo_url": "empty"})
+        # Before anything echoes the URL: a link carrying a credential is refused.
+        link = parse_repo_link(repo_url)
+        if link is not None:
+            repo_url = link.url
 
         def phase(name: str, detail: str) -> None:
             # Progress is best-effort: a failing callback must never break a
@@ -190,6 +202,18 @@ class OnboardingService:
                 local_path=str(local.resolve()),
             )
             return self.store.save_source(source)
+
+        if link is not None:
+            destination, resolved, link_subdir = self.repo_access.fetch(
+                link,
+                commit=commit,
+                subdir=subdir,
+                repos_dir=self.settings.repos_dir,
+                phase=phase,
+            )
+            return self._save_cloned(
+                project_id, link.repo_url, resolved, link_subdir, destination
+            )
 
         if not re.match(r"^https://", repo_url):
             raise PolicyError("only HTTPS repository URLs or fixture/local paths are supported")
@@ -240,6 +264,16 @@ class OnboardingService:
                 "the clone did not resolve to the requested commit",
                 fields={"commit": resolved},
             )
+        return self._save_cloned(project_id, repo_url, resolved, subdir, destination)
+
+    def _save_cloned(
+        self,
+        project_id: str,
+        repo_url: str,
+        resolved: str,
+        subdir: str,
+        destination: Path,
+    ) -> SourceRepo:
         source = SourceRepo(
             source_id=new_id("src"),
             project_id=project_id,
@@ -247,7 +281,7 @@ class OnboardingService:
             commit=resolved,
             subdir=subdir or ".",
             license=detect_license(destination),
-            tree_hash=hash_tree(destination),
+            tree_hash=source_tree_hash(destination),
             local_path=str(destination),
         )
         return self.store.save_source(source)
@@ -272,13 +306,10 @@ class OnboardingService:
         return proc.stdout.strip()
 
     def _resolve_remote_commit(self, repo_url: str, commit: str) -> str:
-        ref = ""
-        if commit:
-            if re.fullmatch(r"[0-9a-f]{40}", commit):
-                return commit
-            ref = f"refs/heads/{commit}"
+        if commit and re.fullmatch(r"[0-9a-f]{40}", commit):
+            return commit
         proc = subprocess.run(
-            ["git", "ls-remote", repo_url] + ([ref] if ref else ["HEAD"]),
+            ["git", "ls-remote", repo_url],
             capture_output=True,
             text=True,
             timeout=120,
@@ -289,10 +320,10 @@ class OnboardingService:
                 f"could not reach repository: {proc.stderr.strip()[-500:]}",
                 fields={"repo_url": "unreachable"},
             )
-        for line in proc.stdout.splitlines():
-            sha, _, name = line.partition("\t")
-            if re.fullmatch(r"[0-9a-f]{40}", sha):
-                return sha
+        refs = parse_ls_remote(proc.stdout)
+        sha = lookup_ref(refs, commit) if commit else refs.get("HEAD", "")
+        if sha:
+            return sha
         raise ValidationError(
             f"commit/branch not found: {commit or 'HEAD'}", fields={"commit": "not found"}
         )

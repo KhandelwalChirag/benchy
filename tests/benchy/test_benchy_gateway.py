@@ -110,11 +110,14 @@ def _gateway(upstream, tmp_path, **config):
     )
 
 
-def _post(url: str, payload: dict) -> int:
+def _post(gateway: Gateway, url: str, payload: dict) -> int:
     request = urllib.request.Request(
         url,
         data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {gateway.token}",
+        },
         method="POST",
     )
     with urllib.request.urlopen(request, timeout=30) as response:
@@ -131,7 +134,7 @@ def test_missing_max_tokens_gets_per_call_ceiling_not_run_budget(tmp_path, upstr
     )
     url = gateway.start() + "/chat/completions"
     try:
-        assert _post(url, {"model": "test-model", "messages": [{"role": "user", "content": "hi"}]}) == 200
+        assert _post(gateway, url, {"model": "test-model", "messages": [{"role": "user", "content": "hi"}]}) == 200
     finally:
         gateway.stop()
     assert upstream.bodies[0]["max_tokens"] == 32_768
@@ -141,7 +144,7 @@ def test_client_max_tokens_below_cap_is_preserved(tmp_path, upstream):
     gateway = _gateway(upstream, tmp_path, max_completion_tokens=2_000_000)
     url = gateway.start() + "/chat/completions"
     try:
-        assert _post(url, {"model": "test-model", "messages": [], "max_tokens": 1000}) == 200
+        assert _post(gateway, url, {"model": "test-model", "messages": [], "max_tokens": 1000}) == 200
     finally:
         gateway.stop()
     assert upstream.bodies[0]["max_tokens"] == 1000
@@ -156,7 +159,7 @@ def test_remaining_budget_smaller_than_cap_wins(tmp_path, upstream):
     )
     url = gateway.start() + "/chat/completions"
     try:
-        assert _post(url, {"model": "test-model", "messages": [], "max_tokens": 128_000}) == 200
+        assert _post(gateway, url, {"model": "test-model", "messages": [], "max_tokens": 128_000}) == 200
     finally:
         gateway.stop()
     assert upstream.bodies[0]["max_tokens"] == 500
@@ -302,7 +305,7 @@ def test_streaming_request_asks_the_upstream_for_usage(tmp_path, upstream):
     gateway = _gateway(upstream, tmp_path, max_completion_tokens=2_000_000)
     url = gateway.start() + "/chat/completions"
     try:
-        assert _post(url, {"model": "test-model", "messages": [], "stream": True}) == 200
+        assert _post(gateway, url, {"model": "test-model", "messages": [], "stream": True}) == 200
     finally:
         gateway.stop()
 
@@ -383,7 +386,7 @@ def test_stream_options_rejected_by_upstream_is_retried_once_without_it(
     gateway = _gateway(strict_upstream, tmp_path, max_completion_tokens=2_000_000)
     url = gateway.start() + "/chat/completions"
     try:
-        assert _post(url, {"model": "test-model", "messages": [], "stream": True}) == 200
+        assert _post(gateway, url, {"model": "test-model", "messages": [], "stream": True}) == 200
     finally:
         gateway.stop()
 
@@ -406,6 +409,7 @@ def test_non_streaming_request_body_is_unchanged(tmp_path, upstream):
     url = gateway.start() + "/chat/completions"
     try:
         assert _post(
+            gateway,
             url,
             {
                 "model": "test-model",

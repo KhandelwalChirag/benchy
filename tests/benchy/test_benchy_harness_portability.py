@@ -418,8 +418,7 @@ def test_group_manager_uses_the_derived_image_and_marks_harness_preinstalled(
     from benchy.execution.harness_image import PreparedHarnessImage
 
     manager = GroupManager(context.settings, context.store, runtime="docker")
-    manager._docker_checked = True
-    manager._docker_ok = True
+    monkeypatch.setattr(manager, "require_runtime", lambda: None)  # daemon is faked
     provider = _FakeProvider()
     monkeypatch.setattr(manager, "_docker", lambda: provider)
     monkeypatch.setattr(manager, "_policy_for", lambda **kwargs: (_FakePolicy(), _FakeHardening()))

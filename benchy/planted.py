@@ -702,7 +702,7 @@ def _run_gateway_5xx(context: Any, planted: PlantedFailure) -> PlantedResult:
             gateway.base_url.rstrip("/") + "/chat/completions",
             data=body,
             method="POST",
-            headers={"Content-Type": "application/json", "Authorization": "Bearer benchy-gateway"},
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {gateway.token}"},
         )
         status = 0
         try:

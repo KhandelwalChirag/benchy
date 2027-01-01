@@ -213,6 +213,7 @@ def _python_stub(version: str) -> str:
         f'  echo "Python {version}"\n'
         "  exit 0\n"
         "fi\n"
+        'if [ "${1:-}" = "-c" ]; then exit 0; fi\n'
         f'echo "stub python {version} cannot run: $*" >&2\n'
         "exit 1"
     )
@@ -236,6 +237,9 @@ def _env_for(tmp_path: Path, bin_dir: Path, **extra: str) -> dict[str, str]:
             "PATH": f"{bin_dir}:/usr/bin:/bin",
             "HOME": str(tmp_path / "home"),
             "BENCHY_INSTALL_DIR": str(tmp_path / "src"),
+            # A distro the installer provisions nothing on: these tests are
+            # about the refusal, and must never reach the real apt or sudo.
+            "BENCHY_OS_RELEASE": str(tmp_path / "no-os-release"),
             **extra,
         }
     )
