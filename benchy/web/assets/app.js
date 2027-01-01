@@ -3,10 +3,11 @@
  * The API is the only backend; nothing here talks to Docker or a database.
  */
 
+import { trialKind, KIND_LABEL, rotor, bindRotor, ghostRotor, verdictStrip, durationChart, gantt, meter, scoreTrend, dumbbell } from "./charts.js";
+
 const API = "/api/v1";
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
-let stopStageArt = null;
 
 /* Async renders capture the route generation they started with. Any write
  * after an await goes through pageHost()/isCurrent() so a slow request cannot
@@ -37,6 +38,8 @@ const state = {
   generation: 0,
   drawerGeneration: 0,
   runs: [],
+  motion: {},
+  eventsTruncated: false,
   benchmarks: [],
   benchmarkJob: null,
   models: [],
@@ -160,7 +163,7 @@ const dateTime = (ts) => ts ? new Date(Number(ts) * 1000).toLocaleString() : "�
 
 function badge(status) {
   const s = String(status || "unknown").toLowerCase();
-  return `<span class="badge ${esc(s)}">${esc(status || "unknown")}</span>`;
+  return `<span class="badge ${esc(s)}"><span>${esc(status || "unknown")}</span></span>`;
 }
 
 function trialClass(t) {
@@ -395,8 +398,6 @@ async function route() {
   const firstRoute = !state.routed;
   state.routed = true;
   const generation = ++state.generation;
-  stopStageArt?.();
-  stopStageArt = null;
   stopHandoffPoll();
   stopSetupPoll();
   stopRunClock();
@@ -424,11 +425,11 @@ async function route() {
     else if (r.page === "agents") await renderAgents();
     else if (r.page === "settings") await renderSettings();
     else if (r.page === "compare") await renderCompare();
-    else app.innerHTML = `<div class="empty"><div class="icon">404</div><h3>No such page</h3><p>The route <code class="code">${esc(location.hash)}</code> does not exist.</p><a class="btn" href="#/">Go home</a></div>`;
+    else app.innerHTML = `<div class="empty"><h3>No such page</h3><p>The route <code class="code">${esc(location.hash)}</code> does not exist.</p><a class="btn" href="#/">Go home</a></div>`;
   } catch (err) {
     console.error(err);
     if (!isCurrent(generation) || !app.isConnected) return;
-    app.innerHTML = `<div class="empty"><div class="icon">!</div><h3>Something went wrong</h3><p>${esc(err.message || String(err))}</p><button class="btn" data-reload>Reload</button></div>`;
+    app.innerHTML = `<div class="empty"><h3>This page could not load</h3><p>${esc(err.message || String(err))}</p><button class="btn" data-reload>Reload</button></div>`;
     app.querySelector("[data-reload]")?.addEventListener("click", () => location.reload());
   }
   window.scrollTo({ top: 0, behavior: "instant" });
@@ -521,8 +522,136 @@ async function loadSystemSnapshot(force = false) {
   return state.system;
 }
 
+const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+const priceKnown = (trial) => trial.verification?.gateway?.price_known !== false;
+
+const isSimulated = (run) => Boolean(run?.models?.length && run.models.every((model) => model.provider === "benchy-fake"));
+
+/* The last time each trial was picked up, for the length of a running blade. */
+function runningSince(events) {
+  const since = new Map();
+  for (const event of events || []) {
+    if (event.kind === "trial.state" && event.data?.to === "PROVISIONING") since.set(event.trial_id, Number(event.ts));
+  }
+  return (trial) => (since.has(trial.trial_id) ? Math.max(0, Date.now() / 1000 - since.get(trial.trial_id)) : 0);
+}
+
+function trialDescriber(run, events) {
+  const simulated = isSimulated(run);
+  const runningFor = runningSince(events);
+  return (trial) => {
+    const kind = trialKind(trial);
+    const seconds = Number(trial.duration_s || 0) || (kind === "running" ? runningFor(trial) : 0);
+    return {
+      result: kind === "queued" ? String(trial.state || "Pending") : KIND_LABEL[kind],
+      duration: seconds ? fmtDuration(seconds) : "—",
+      attempts: `${fmtNum(trial.attempts)} ${trial.attempts === 1 ? "attempt" : "attempts"}`,
+      cost: `${fmtCost(trial.cost_usd, trial.cost_status, priceKnown(trial))}${simulated ? " simulated" : ""}`,
+    };
+  };
+}
+
+/* Blades grow once when a run's trials first arrive and ignite when one starts
+ * or resolves. Re-renders during that second continue the same animation. */
+function rotorMotion(runId, trials) {
+  if (!trials.length || reducedMotion()) return { grow: null, ignite: new Map() };
+  const now = performance.now();
+  const motion = (state.motion[runId] ||= { grownAt: now, kinds: new Map(), lit: new Map() });
+  for (const trial of trials) {
+    const kind = trialKind(trial);
+    const before = motion.kinds.get(trial.trial_id);
+    if (before && before !== kind && kind !== "queued") motion.lit.set(trial.trial_id, now);
+    motion.kinds.set(trial.trial_id, kind);
+  }
+  const ignite = new Map();
+  for (const [trialId, at] of motion.lit) if (now - at < 900) ignite.set(trialId, now - at);
+  return { grow: now - motion.grownAt < 900 ? now - motion.grownAt : null, ignite };
+}
+
+function trialRotor(run, trials, events) {
+  return rotor(trials, { describe: trialDescriber(run, events), runningFor: runningSince(events), ...rotorMotion(run.run_id, trials) });
+}
+
+function alertBar(message, action = "") {
+  return `<div class="alertbar" role="alert"><span class="mark" aria-hidden="true">!</span><span class="text">${esc(message)}</span>${action}</div>`;
+}
+
+const evidenceFact = (run) => run.bundle?.verified ? '<span data-run-verified>Verified</span>' : run.bundle ? '<span class="unverified">Verification failed</span>' : "Pending";
+
+const benchmarkName = (run) => run.benchmark?.benchmark_id?.replace(/^bmk_/, "").replaceAll("_", " ") || "Benchmark";
+
+const modelNames = (run) => (run.models || []).map((model) => model.model_id).join(", ") || "Model pending";
+
+function spendFact(run) {
+  const totals = run.totals || {};
+  const status = totals.model_spend_status ?? totals.cost_status;
+  const value = fmtCost(totals.model_spend_usd ?? totals.cost_usd, status, !totals.unknown_price_calls);
+  const cap = totals.budget?.max_usd ?? run.spec?.budget?.max_usd;
+  const known = costStatusOf(status, !totals.unknown_price_calls) !== "UNKNOWN";
+  const ledger = run.budget_ledger;
+  const reserved = Number(ledger?.in_flight?.usd || 0) + Number(ledger?.uncertain?.usd || 0);
+  const notes = [isSimulated(run) ? "Simulated" : "", cap != null ? `cap ${fmtMoney(cap)}` : ""].filter(Boolean).join(" · ");
+  return `${esc(value)}${notes ? `<small>${esc(notes)}</small>` : ""}${known && cap > 0 ? meter({ observed: Number(totals.model_spend_usd ?? totals.cost_usd ?? 0), reserved, cap: Number(cap), format: (v) => fmtMoney(v) }) : ""}`;
+}
+
+/* Observed against reserved, for each cap the run actually has. */
+function budgetChart(run) {
+  const totals = run.totals || {};
+  const budget = totals.budget || {};
+  const ledger = run.budget_ledger || {};
+  const held = (key) => Number(ledger.in_flight?.[key] || 0) + Number(ledger.uncertain?.[key] || 0);
+  const bars = [
+    meter({ label: "Prompt tokens", observed: Number(totals.prompt_tokens || 0), reserved: held("prompt_tokens"), cap: Number(budget.max_prompt_tokens || 0), format: fmtNum }),
+    meter({ label: "Completion tokens", observed: Number(totals.completion_tokens || 0), reserved: held("completion_tokens"), cap: Number(budget.max_completion_tokens || 0), format: fmtNum }),
+  ].join("");
+  return bars ? `<section class="budget-chart" aria-labelledby="budget-title"><h2 id="budget-title">Token budget</h2><div class="mt-12">${bars}</div></section>` : "";
+}
+
+/* The newest runs that measured the same benchmark version. */
+function comparableRuns(runs) {
+  const groups = new Map();
+  for (const run of [...runs].sort((a, b) => Number(b.created_at) - Number(a.created_at))) {
+    if (run.status !== "COMPLETED" || !run.totals?.scored || !run.benchmark) continue;
+    const key = `${run.benchmark.benchmark_id}@${run.benchmark.version}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(run);
+  }
+  const [key, items] = [...groups].find(([, list]) => list.length >= 3) || [];
+  return key ? { label: key.replace(/^bmk_/, ""), runs: items.slice(0, 12).reverse() } : null;
+}
+
+function statusStrip(health, active) {
+  const slots = state.system.capacity?.recommendation?.concurrency;
+  const items = [
+    ["Worker", health?.worker?.running ? "Running" : "Stopped"],
+    ["Runtime", `${health?.runtime || "Unavailable"}${health?.isolated ? " · isolated" : ""}`],
+    ["Suggested slots", slots == null ? "—" : fmtNum(slots)],
+    ["Active runs", fmtNum(active)],
+  ];
+  return `<dl class="status-strip" aria-label="Workspace status">${items.map(([label, value]) => `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join("")}</dl>`;
+}
+
+function restoreBladeFocus(trialId) {
+  if (!trialId) return;
+  const blades = $$("#app [data-blade]");
+  const next = blades.find((blade) => blade.dataset.blade === trialId);
+  if (!next) return;
+  blades.forEach((blade) => blade.setAttribute("tabindex", blade === next ? "0" : "-1"));
+  next.focus({ preventScroll: true });
+}
+
+function runAlert(run, issues) {
+  if (run.bundle && !run.bundle.verified) return alertBar(`Evidence verification failed: ${(run.bundle.errors || []).join("; ")}`);
+  if (run.budget_ledger?.blocked_reason) return alertBar(run.budget_ledger.blocked_reason);
+  if (issues.guardianProposal) return alertBar("A repair proposal is waiting for your review.");
+  if (run.status === "PAUSED") return alertBar("Run paused. No new trials start until you resume it.");
+  if (run.status === "FAILED") return alertBar("Run failed. Check the timeline and the excluded trials.");
+  return "";
+}
+
 /* ------------------------------------------------------------------ */
-/* overview command center                                            */
+/* home                                            */
 /* ------------------------------------------------------------------ */
 const RUN_ACTIVE = new Set(["RUNNING", "QUEUED", "PAUSED"]);
 const RUN_ENDED = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
@@ -552,43 +681,27 @@ function latestEventText(events, status = "") {
   return parts.join(" ");
 }
 
-function stageArtwork(tone, progress) {
-  return `<figure class="stage-figure">
-    <div class="workspace-art" data-art-status="${tone}" data-art-progress="${progress}">
-      <div class="workspace-art-static" aria-hidden="true"><i></i><i></i><i></i></div>
-      <button type="button" class="workspace-motion" aria-label="Pause illustration" data-hero-motion hidden>Pause</button>
-    </div>
-    <figcaption>Repository <span>→</span> Trials <span>→</span> Evidence</figcaption>
-  </figure>`;
-}
-
-function bindStageArtwork(app, previous, gen) {
-  const host = app.querySelector(".workspace-art");
-  if (!host) {
-    stopStageArt?.();
-    stopStageArt = null;
-    return;
-  }
-  if (previous) {
-    previous.dataset.artStatus = host.dataset.artStatus;
-    previous.dataset.artProgress = host.dataset.artProgress;
-    host.replaceWith(previous);
-    return;
-  }
-  import("./workspace-art.js?v=signal-lattice").then(({ mountWorkspaceArt }) => {
-    if (host.isConnected && isCurrent(gen)) stopStageArt = mountWorkspaceArt(host);
-  }).catch(() => {}); // The static illustration remains available.
-}
-
-function stageTone(run) {
-  if (run?.status === "FAILED" || run?.totals?.excluded > 0 || (run?.bundle && !run.bundle.verified)) return "alert";
-  if (run?.bundle?.verified) return "verified";
-  return RUN_ACTIVE.has(run?.status) ? "active" : "idle";
-}
-
 function stageScore(run) {
   const counts = run.totals || {};
-  return `<div class="stage-score"><strong>${fmtNum(counts.passed ?? 0)}<span>/${fmtNum(counts.scored ?? 0)}</span></strong><div>${counts.scored ? "Scored trials passed" : "No scored trials yet"}</div></div>`;
+  const scored = Number(counts.scored || 0);
+  const excluded = Number(counts.excluded || 0);
+  const note = [
+    scored ? `${Math.round(100 * (counts.passed || 0) / scored)}% pass rate` : "",
+    excluded ? `${fmtNum(excluded)} excluded, not scored` : "",
+  ].filter(Boolean).join(" · ");
+  return `<div class="stage-score"><strong class="${scored ? "" : "is-empty"}">${fmtNum(counts.passed ?? 0)}<span>/${fmtNum(scored)}</span></strong><div>${scored ? "scored trials passed" : "No scored trials yet"}</div>${note ? `<small>${note}</small>` : ""}</div>`;
+}
+
+/* The records behind the overview's rotor and headline. */
+async function loadFocusRecords(focus) {
+  if (!focus) return { trials: [], events: [] };
+  const id = encodeURIComponent(focus.run_id);
+  const [trials, events] = await Promise.all([
+    api(`/runs/${id}/trials?limit=2000`).catch(() => ({ items: [] })),
+    // Newest events, not the first window: the headline reports the ending.
+    api(`/runs/${id}/events?limit=40&tail=1`).catch(() => ({ items: [] })),
+  ]);
+  return { trials: trials.items || [], events: events.items || [] };
 }
 
 async function renderHome() {
@@ -596,62 +709,77 @@ async function renderHome() {
   const [runsData, health] = await Promise.all([
     api("/runs?limit=20"), loadHealth(), loadSystemSnapshot(),
   ]);
+  if (!isCurrent(gen)) return;
+  const active = runsData.items.filter((run) => RUN_ACTIVE.has(run.status));
+  const recent = runsData.items.filter((run) => !RUN_ACTIVE.has(run.status));
+  const focus = active[0] || recent[0];
+  const { trials: focusTrials, events: focusEvents } = await loadFocusRecords(focus);
   const app = pageHost(gen);
   if (!app) return;
   state.runs = runsData.items;
-
-  const active = state.runs.filter((run) => RUN_ACTIVE.has(run.status));
-  const recent = state.runs.filter((run) => !RUN_ACTIVE.has(run.status));
-  const featured = active[0] || recent[0];
-  const score = featured?.totals || {};
-  const workerRunning = Boolean(health?.worker?.running);
-  const runtime = health?.runtime || "Unavailable";
-  const slots = state.system.capacity?.recommendation?.concurrency;
-  const previousArt = app.querySelector(".workspace-art");
   const systemOpen = app.querySelector(".workspace-system")?.open ?? !health;
-  const artworkProgress = score.trials ? Math.round(100 * ((score.scored || 0) + (score.excluded || 0)) / score.trials) : 0;
+  const focused = document.activeElement?.dataset?.blade;
+  const trend = comparableRuns(state.runs);
+  const workerStopped = health && !health.worker?.running && active.length;
+  const alert = !health ? alertBar("The Benchy API is offline. Start it with `benchy up`.")
+    : workerStopped ? alertBar(`The worker is stopped. ${active.length} run(s) are waiting.`)
+    : focus?.bundle && !focus.bundle.verified ? alertBar("The latest run's evidence failed verification.", `<a class="btn btn-small" href="#/runs/${encodeURIComponent(focus.run_id)}/evidence">Open evidence</a>`)
+    : "";
 
-  app.innerHTML = `
+  app.innerHTML = focus ? `
     <header class="stage-heading">
-      <h1 id="workspace-title">Benchmark workbench</h1>
-      ${featured ? `<div class="stage-subheading">${esc(featured.harness?.name || "Evaluation")}<span>·</span>${esc(active.length ? "In progress" : "Latest run")}</div>` : ""}
+      <h1 id="workspace-title">${active.length ? "Live run" : "Latest run"}</h1>
+      <p class="stage-subheading">${esc(focus.harness?.name || "Evaluation")}<span aria-hidden="true">·</span>${esc(benchmarkName(focus))}<span aria-hidden="true">·</span>${esc(modelNames(focus))}<span aria-hidden="true">·</span>${badge(focus.status)}</p>
     </header>
     <section class="instrument-stage overview-stage" aria-labelledby="workspace-title">
       <div class="stage-primary">
-        ${featured ? `${stageScore(featured)}<a class="btn btn-ghost stage-action" href="#/runs/${encodeURIComponent(featured.run_id)}">${active.length ? "Watch run" : "Inspect run"}</a>`
-          : `<p class="stage-empty-copy">Choose a repository, tasks, and a model. Benchy runs them locally and saves the evidence.</p><a class="btn btn-primary stage-action" href="#/setup">Choose repository</a>`}
+        ${stageScore(focus)}
+        <a class="btn btn-primary stage-action" href="#/runs/${encodeURIComponent(focus.run_id)}">${active.length ? "Watch run" : "Inspect run"}</a>
       </div>
-      ${stageArtwork(stageTone(featured), artworkProgress)}
-      <dl class="stage-facts" aria-label="Workspace status">
-        <div><dt>Worker</dt><dd>${workerRunning ? "Running" : "Stopped"}</dd></div>
-        <div><dt>Runtime</dt><dd class="stage-runtime">${esc(runtime)}${health?.isolated ? "<small>Isolated</small>" : ""}</dd></div>
-        ${featured ? `<div><dt>Excluded</dt><dd>${fmtNum(score.excluded ?? 0)}</dd></div>
-          <div><dt>Evidence</dt><dd>${featured.bundle?.verified ? "Verified" : featured.bundle ? "Check failed" : "Pending"}</dd></div>`
-          : `<div><dt>Suggested slots</dt><dd>${slots == null ? "—" : fmtNum(slots)}</dd></div><div><dt>Active runs</dt><dd>${fmtNum(active.length)}</dd></div>`}
+      <div class="stage-figure">${trialRotor(focus, focusTrials, focusEvents)}</div>
+      <dl class="run-snapshot" aria-label="Run facts">
+        <div><dt>Evidence</dt><dd>${evidenceFact(focus)}</dd></div>
+        <div><dt>Excluded</dt><dd>${fmtNum(focus.totals?.excluded ?? 0)}</dd></div>
+        <div class="span-2"><dt>Model spend</dt><dd>${spendFact(focus)}</dd></div>
+        <div><dt>Elapsed</dt><dd>${fmtSpan(runClockValues(focus, focusTrials).elapsed)}</dd></div>
+        <div><dt>Finished</dt><dd>${fmtNum(runClockValues(focus, focusTrials).done)}<small>of ${fmtNum(focusTrials.length)} trials</small></dd></div>
       </dl>
     </section>
+    <div class="now-line ${RUN_ACTIVE.has(focus.status) ? "live" : ""} mt-16"><i aria-hidden="true"></i><span>${esc(latestEventText(focusEvents, focus.status))}</span></div>
+    ${statusStrip(health, active.length)}
+    ${trend ? `<div class="workspace-layout">${scoreTrend(trend.runs, trend.label, (run) => relTime(run.created_at))}</div>` : ""}
     <div class="workspace-layout">
       <section aria-labelledby="workspace-runs-title">
         <div class="workspace-section-head">
           <h2 id="workspace-runs-title">Recent runs</h2>
           <div class="flex center wrap gap-12"><button class="btn btn-small btn-ghost" id="home-demo">Run fixture demo</button><a class="link small" href="#/runs">All runs</a></div>
         </div>
-        ${state.runs.length ? `
-          <div class="panel flush workspace-run-list">
-            ${runListHeader()}
-            ${[...active, ...recent].slice(0, 8).map(runRow).join("")}
-          </div>
-        ` : `
-          <div class="workspace-empty"><strong>No runs yet</strong><p>Use the fixture demo to check your local setup.</p></div>
-        `}
+        ${runListHeader()}${[...active, ...recent].slice(0, 8).map(runRow).join("")}
       </section>
       <details class="workspace-system" ${systemOpen ? "open" : ""}>
         <summary>System health</summary>
         <div id="system-panel">${renderSystemPanel()}</div>
       </details>
     </div>
+    ${alert}
+  ` : `
+    <section class="first-run" aria-labelledby="workspace-title">
+      <div>
+        <h1 id="workspace-title">No runs yet</h1>
+        <p>Pick a repository, tasks and a model. Benchy runs each trial locally and keeps the evidence. Each trial becomes a blade on this dial.</p>
+        <div class="flex wrap gap-12 mt-24"><a class="btn btn-primary" href="#/setup">Choose a repository</a><button class="btn btn-ghost" id="home-demo">Run fixture demo</button></div>
+      </div>
+      ${ghostRotor()}
+    </section>
+    ${statusStrip(health, 0)}
+    <details class="workspace-system mt-16" ${systemOpen ? "open" : ""}>
+      <summary>System health</summary>
+      <div id="system-panel">${renderSystemPanel()}</div>
+    </details>
+    ${alert}
   `;
-  bindStageArtwork(app, previousArt, gen);
+  if (focus) bindRotor($(".overview-stage"), { trials: focusTrials, describe: trialDescriber(focus, focusEvents), onOpen: (trialId) => openTrialDrawer(focus.run_id, trialId) });
+  restoreBladeFocus(focused);
   $("#home-demo")?.addEventListener("click", runDemo);
   bindSystemPanel();
 }
@@ -831,15 +959,16 @@ function runRow(run) {
   const harness = run.harness ? run.harness.name : "—";
   const known = !(run.totals?.unknown_price_calls ?? run.summary?.cost?.unknown_price_calls);
   return `<a class="run-row" href="#/runs/${encodeURIComponent(run.run_id)}">
-    <div class="what"><div class="name">${esc(harness)}</div><div class="meta" title="${esc(bench)}">${esc(run.run_id)} · ${esc(bench)}</div></div>
+    <div class="what"><div class="name">${esc(harness)}</div><div class="meta" title="${esc(`${bench} · ${run.run_id}`)}">${esc(bench)} · ${relTime(run.created_at)} · ${esc(run.run_id)}</div></div>
+    <div class="run-row-strip">${verdictStrip(totals)}</div>
     <div class="score run-row-result">${totals.passed ?? 0}<span class="den">/${totals.scored ?? 0}</span> passed${totals.excluded ? ` · ${fmtNum(totals.excluded)} excluded` : ""}</div>
-    <div class="score run-row-cost">${fmtCost(totals.model_spend_usd ?? totals.cost_usd, totals.model_spend_status ?? totals.cost_status, known)}${run.models?.length && run.models.every((model) => model.provider === "benchy-fake") ? "<small>Simulated</small>" : ""}</div>
+    <div class="score run-row-cost">${fmtCost(totals.model_spend_usd ?? totals.cost_usd, totals.model_spend_status ?? totals.cost_status, known)}${isSimulated(run) ? "<small>Simulated</small>" : ""}</div>
     <div class="right">${badge(run.status)}</div>
   </a>`;
 }
 
 function runListHeader() {
-  return `<div class="run-row run-list-labels" aria-hidden="true"><span>Harness</span><span>Score</span><span>Model spend</span><span class="right">Status</span></div>`;
+  return `<div class="run-row run-list-labels" aria-hidden="true"><span>Run</span><span>Trials</span><span>Score</span><span>Model spend</span><span class="right">Status</span></div>`;
 }
 
 async function runDemo() {
@@ -901,6 +1030,7 @@ async function renderRun(runId, openTrialId = null) {
     state.filter = "all";
   }
   state.run = run; state.trials = trialsData.items; state.events = eventsData.items;
+  state.eventsTruncated = Number(eventsData.last_seq || 0) > Number(eventsData.items.at(-1)?.seq || 0);
   state.finalizePolls = 0;
   state.lastSeq = eventsData.items.length ? eventsData.items[eventsData.items.length - 1].seq : 0;
   state.artifacts = artifacts.artifacts || [];
@@ -911,9 +1041,9 @@ async function renderRun(runId, openTrialId = null) {
   if (openTrialId) openTrialDrawer(runId, openTrialId);
 }
 
-function runClockValues(run) {
+function runClockValues(run, trials = state.trials) {
   const counts = run.trial_counts || {};
-  const total = state.trials.length || run.plan?.trials || 0;
+  const total = trials.length || run.plan?.trials || 0;
   const done = (counts.VERDICT || 0) + (counts.DEAD || 0);
   const started = Number(run.started_at || run.created_at || 0);
   const finished = Number(run.finished_at || 0);
@@ -1012,14 +1142,11 @@ function renderRunShell(gen = state.generation) {
   const latest = active ? latestEventText(state.events, run.status) : "";
   const issues = runIssueSummary(run);
   const system = runSystemObservations(run);
-  const costStatus = totals.model_spend_status ?? totals.cost_status;
-  const cost = fmtCost(totals.model_spend_usd ?? totals.cost_usd, costStatus, !totals.unknown_price_calls);
-  const simulated = run.models?.length && run.models.every((model) => model.provider === "benchy-fake");
   const important = issues.issues.filter(([tone]) => tone !== "info");
   const diagnosticOpen = app.querySelector(".run-diagnostics")?.open ?? false;
+  const focused = document.activeElement?.dataset?.blade;
   const currentTab = state.tab;
   const showStage = currentTab === "overview";
-  const previousArt = app.querySelector(".workspace-art");
   const tabs = [
     ["overview", "Summary"], ["trials", "Trials"], ["evidence", "Evidence"],
     ["report", "Report"], ["timeline", "Timeline"], ["terminal", "Terminal"],
@@ -1029,16 +1156,16 @@ function renderRunShell(gen = state.generation) {
     <div class="run-toolbar">
       <nav aria-label="Breadcrumb" class="run-breadcrumb"><a href="#/runs">All runs</a><span aria-hidden="true">/</span><button type="button" class="run-id" aria-label="Copy run ID">${esc(run.run_id)}</button></nav>
       <div class="run-actions">
-        ${active ? `<button class="btn btn-small" data-run-act="pause">Pause</button>` : ""}
+        ${run.status === "RUNNING" || run.status === "QUEUED" ? `<button class="btn btn-small" data-run-act="pause">Pause</button>` : ""}
         ${run.status === "PAUSED" ? `<button class="btn btn-small btn-primary" data-run-act="resume">Resume</button>` : ""}
-        ${active ? `<button class="btn btn-small btn-danger" data-run-act="cancel">Cancel</button>` : ""}
-        ${!showStage && ended && run.bundle ? `<button class="btn btn-small" data-run-act="verify">Verify evidence</button>` : ""}
-        ${issues.guardianProposal ? `<button class="btn btn-small" data-run-act="repair">Review repair</button>` : ""}
+        ${active ? `<button class="btn btn-small btn-danger" data-run-act="cancel">Cancel run</button>` : ""}
+        ${ended && run.bundle ? `<button class="btn btn-small" data-run-act="verify">Verify evidence</button>` : ""}
+        ${issues.guardianProposal ? `<button class="btn btn-small btn-primary" data-run-act="repair">Review repair</button>` : ""}
       </div>
     </div>
-    <header class="stage-heading run-heading ${showStage ? "" : "detail-heading"}">
+    <header class="stage-heading run-heading">
       <h1 id="run-heading">${esc(run.harness?.name || "Evaluation run")}</h1>
-      <p class="stage-subheading">${esc(run.benchmark?.benchmark_id?.replace(/^bmk_/, "").replaceAll("_", " ") || "Benchmark")} <span aria-hidden="true">·</span> ${esc((run.models || []).map((model) => model.model_id).join(", ") || "Model pending")} <span aria-hidden="true">·</span> <span class="stage-state">${esc(run.status)}</span></p>
+      <p class="stage-subheading">${esc(benchmarkName(run))}<span aria-hidden="true">·</span>${esc(modelNames(run))}<span aria-hidden="true">·</span>${badge(run.status)}</p>
     </header>
 
     <div class="tabs run-tabs" role="tablist" aria-label="Run views">
@@ -1048,37 +1175,39 @@ function renderRunShell(gen = state.generation) {
       ${showStage ? `<section class="instrument-stage run-stage" aria-label="Run outcome">
         <div class="stage-primary">
           ${stageScore(run)}
-          ${ended && run.bundle ? `<button class="btn btn-ghost stage-action" data-run-act="verify">Verify evidence</button>` : `<div class="stage-action muted">${clock.done}/${clock.total || "?"} trials finished</div>`}
+          ${ended ? "" : `<div class="stage-action muted">${clock.done} of ${clock.total || "?"} trials finished</div>`}
         </div>
-        ${stageArtwork(stageTone(run), clock.pct)}
-        <dl class="stage-facts">
-          <div><dt>Evidence</dt><dd>${run.bundle?.verified ? '<span data-run-verified>Verified</span>' : run.bundle ? '<span class="unverified">Verification failed</span>' : "Pending"}</dd></div>
-          <div><dt>Excluded</dt><dd>${fmtNum(totals.excluded ?? 0)}${issues.unstable ? `<small>${fmtNum(issues.unstable)} unstable</small>` : ""}</dd></div>
-          <div><dt>Model spend</dt><dd>${esc(cost)}${simulated ? "<small>Simulated</small>" : ""}</dd></div>
-          <div><dt>Duration</dt><dd><span id="run-elapsed-value">${fmtSpan(clock.elapsed)}</span>${issues.retries ? `<small>${fmtNum(issues.retries)} ${issues.retries === 1 ? "retry" : "retries"}</small>` : ""}</dd></div>
+        <div class="stage-figure">${trialRotor(run, state.trials, state.events)}</div>
+        <dl class="run-snapshot" aria-label="Run facts">
+          <div><dt>Evidence</dt><dd>${evidenceFact(run)}</dd></div>
+          <div><dt>Excluded</dt><dd>${fmtNum(totals.excluded ?? 0)}${issues.unstable ? `<small>${fmtNum(issues.unstable)} verifier unstable</small>` : ""}</dd></div>
+          <div class="span-2"><dt>Model spend</dt><dd>${spendFact(run)}</dd></div>
+          <div><dt>Elapsed</dt><dd><span id="run-elapsed-value">${fmtSpan(clock.elapsed)}</span></dd></div>
+          <div><dt>Retries</dt><dd>${fmtNum(issues.retries)}</dd></div>
+          ${active ? `<div><dt>ETA</dt><dd><span id="run-eta-value">${clock.eta == null ? "—" : fmtSpan(clock.eta)}</span></dd></div>` : ""}
         </dl>
       </section>
       ${!ended ? `<div class="run-progress">
-        <div class="flex between gap-8 wrap"><span>${esc(runStatusSentence(run))}</span>${clock.eta == null ? "" : `<span class="muted">~<span id="run-eta-value">${fmtSpan(clock.eta)}</span> left</span>`}</div>
+        <div class="now-line ${run.status === "RUNNING" ? "live" : ""}"><i aria-hidden="true"></i><span>${esc(runStatusSentence(run))}${latest && latest !== "No events recorded yet." ? ` Latest: ${esc(latest)}` : ""}</span></div>
         <div class="confidence mt-8"><div class="bar"><i style="width:${clock.pct}%"></i></div></div>
-        ${active && latest !== "No events recorded yet." ? `<div class="small muted mt-8">${esc(latest)}</div>` : ""}
       </div>` : ""}` : ""}
       ${budgetReservations(run.budget_ledger)}
-      ${run.bundle && !run.bundle.verified ? `<div class="notice danger mt-16" role="status"><div><strong>Evidence verification failed.</strong> ${esc((run.bundle.errors || []).join("; "))}</div></div>` : ""}
-      ${(run.plan?.warnings || []).length ? `<details class="run-warning mt-12"><summary>Plan warnings (${run.plan.warnings.length})</summary><ul>${run.plan.warnings.map((warning) => `<li>${esc(warning)}</li>`).join("")}</ul></details>` : ""}
+      ${(run.plan?.warnings || []).length ? `<details class="run-warning"><summary>Plan warnings (${run.plan.warnings.length})</summary><ul>${run.plan.warnings.map((warning) => `<li>${esc(warning)}</li>`).join("")}</ul></details>` : ""}
       <div id="run-tab"></div>
     </section>
 
     <details class="run-diagnostics" ${diagnosticOpen ? "open" : ""}>
-      <summary>Diagnostics <span class="muted">${important.length ? `${important.length} to review` : issues.retries ? "Recovery recorded" : ""}</span></summary>
+      <summary>Guardian & issues <span class="muted">${important.length ? `${important.length} to review` : issues.retries ? "Recovery recorded" : ""}</span></summary>
       <div class="run-diagnostic-body">
         ${[...issues.issues.map(([level,text]) => ({level,text})), ...issues.guardianMessages]
           .map(({level,text}) => `<div class="issue-row ${esc(level)}"><span class="issue-dot"></span><span>${esc(text)}</span></div>`).join("")}
         ${system.available && !system.ok ? `<div class="system-checks">${system.checks.filter((row) => checkTone(row.status) !== "ok").map((row) => `<div class="system-check"><span class="status-dot ${checkTone(row.status)}"></span><span class="name">${esc(row.detail || row.name)}</span><span>${esc(row.status)}</span></div>`).join("")}</div>` : ""}
+        ${system.available ? "" : '<div class="muted small">This server does not expose system health. The Guardian and exclusion records above still apply.</div>'}
         ${system.issues.map(issueRow).join("")}
         <div class="flex gap-8 wrap"><button class="btn btn-small" data-ask-assistant>Ask assistant</button><button type="button" class="btn btn-small" data-system-refresh>Refresh checks</button></div>
       </div>
     </details>
+    ${runAlert(run, issues)}
   `;
 
   const tabButtons = $$(".run-tabs [data-tab]", app);
@@ -1098,9 +1227,10 @@ function renderRunShell(gen = state.generation) {
       selectTab(tabButtons[target]);
     });
   });
-  $$(".run-toolbar [data-run-act], .run-stage [data-run-act]", app).forEach((button) => button.addEventListener("click", () => runAction(button.dataset.runAct)));
+  $$(".run-toolbar [data-run-act]", app).forEach((button) => button.addEventListener("click", () => runAction(button.dataset.runAct)));
   $(".run-id", app)?.addEventListener("click", () => copy(run.run_id));
-  bindStageArtwork(app, previousArt, gen);
+  if (showStage) bindRotor($(".run-stage", app), { trials: state.trials, describe: trialDescriber(run, state.events), onOpen: (trialId) => openTrialDrawer(run.run_id, trialId) });
+  restoreBladeFocus(focused);
   bindAskAssistant();
   if (active) startRunClock();
   else stopRunClock();
@@ -1167,11 +1297,12 @@ function viewOverview() {
           <div><dt>Budget</dt><dd>${esc(fmtBudget(run.totals?.budget || run.spec?.budget))}</dd></div>
         </dl>
       </section>
+      ${budgetChart(run)}
       ${tries ? `<section aria-labelledby="recovery-title">
         <h2 id="recovery-title">Recovery</h2>
         <p>${fmtNum(tries)} ${tries === 1 ? "trial retry" : "trial retries"} recorded.</p>
-        ${recovery.slice(-2).map((action) => `<p class="muted">${esc(action.reason || action.type)}</p>`).join("")}
-        <button class="btn btn-small btn-ghost" data-tab-jump="timeline">Open timeline</button>
+        ${recovery.slice(-2).map((action) => `<p class="muted small">${esc(action.reason || action.type)}</p>`).join("")}
+        <button class="btn btn-small" data-tab-jump="timeline">Open timeline</button>
       </section>` : ""}
     </aside>
   </div>`;
@@ -1190,32 +1321,33 @@ function viewTrialsTable(overview = false) {
   const trials = state.trials.filter(matches[selected]);
   const visible = overview ? trials.slice(0, 8) : trials;
   return `
+    ${overview ? "" : durationChart(trials, trialDescriber(state.run, state.events), fmtDuration)}
     <div class="run-section-head">
       <h2 id="trial-results-title">Trial results</h2>
       <div class="filters" aria-label="Filter trials">${labels.map(([id, label]) => `<button class="chip ${selected === id ? "active" : ""}" aria-pressed="${selected === id}" data-tfilter="${id}">${label}</button>`).join("")}</div>
     </div>
-    ${visible.length ? `<div class="panel flush"><div class="table-wrap"><table class="trial-results">
+    ${visible.length ? `<div class="table-wrap"><table class="trial-results">
       <thead><tr><th>Task</th><th>Result</th><th>Verifier</th><th class="right trial-wide">Attempts</th><th class="right trial-wide">Time</th>${overview ? "" : '<th class="right trial-wide">Model cost</th>'}</tr></thead>
       <tbody>${visible.map((trial) => {
-        const verdict = trial.excluded ? "Excluded" : (trial.verdict || trial.state);
+        const verdict = trialKind(trial) === "unstable" ? "VERIFIER_UNSTABLE" : trial.excluded ? "Excluded" : (trial.verdict || trial.state);
         const failure = trial.failure_class !== "NONE" ? trial.failure_class : "";
         return `<tr>
-          <td><button type="button" class="table-open" data-trial="${esc(trial.trial_id)}">${esc(trial.task_id)}</button><small>${esc(trial.model_id)}</small><small class="trial-compact">${fmtNum(trial.attempts)} ${trial.attempts === 1 ? "attempt" : "attempts"}${trial.duration_s ? ` · ${fmtDuration(trial.duration_s)}` : ""}${overview ? "" : ` · ${fmtCost(trial.cost_usd, trial.cost_status, trial.verification?.gateway?.price_known !== false)}`}</small></td>
+          <td><button type="button" class="table-open" data-trial="${esc(trial.trial_id)}">${esc(trial.task_id)}</button><small>${esc(trial.model_id)}</small><small class="trial-compact">${fmtNum(trial.attempts)} ${trial.attempts === 1 ? "attempt" : "attempts"}${trial.duration_s ? ` · ${fmtDuration(trial.duration_s)}` : ""}${overview ? "" : ` · ${fmtCost(trial.cost_usd, trial.cost_status, priceKnown(trial))}`}</small></td>
           <td>${badge(verdict)}${failure ? `<small>${esc(failure.replaceAll("_", " ").toLowerCase())}</small>` : ""}</td>
           <td class="nowrap">${esc(trial.verification?.confidence || "—")}</td>
-          <td class="right mono trial-wide">${fmtNum(trial.attempts)}</td>
-          <td class="right mono nowrap trial-wide">${fmtDuration(trial.duration_s)}</td>
-          ${overview ? "" : `<td class="right mono nowrap trial-wide">${fmtCost(trial.cost_usd, trial.cost_status, trial.verification?.gateway?.price_known !== false)}</td>`}
+          <td class="right trial-wide">${fmtNum(trial.attempts)}</td>
+          <td class="right nowrap trial-wide">${fmtDuration(trial.duration_s)}</td>
+          ${overview ? "" : `<td class="right nowrap trial-wide">${fmtCost(trial.cost_usd, trial.cost_status, priceKnown(trial))}</td>`}
         </tr>`;
       }).join("")}</tbody>
-    </table></div></div>` : '<div class="workspace-empty"><strong>No matching trials</strong></div>'}
-    ${visible.length < trials.length ? `<button class="btn btn-small btn-ghost mt-12" data-tab-jump="trials">View all ${fmtNum(trials.length)} trials</button>` : ""}
+    </table></div>` : '<div class="workspace-empty">No matching trials</div>'}
+    ${visible.length < trials.length ? `<button class="btn btn-small mt-12" data-tab-jump="trials">View all ${fmtNum(trials.length)} trials</button>` : ""}
   `;
 }
 
 function viewTimeline(limit = 200) {
   const events = state.events.filter((event) => event.kind !== "sandbox.log").slice(-limit).reverse();
-  if (!events.length) return `<div class="muted small">No events yet.</div>`;
+  if (!events.length) return `<div class="workspace-empty">No events yet.</div>`;
   const taskNames = new Map(state.trials.map((trial) => [trial.trial_id, trial.task_id]));
   const labels = {
     "trial.state": "Trial state changed", "trial.result": "Trial result",
@@ -1223,7 +1355,9 @@ function viewTimeline(limit = 200) {
     "verifier.unstable": "Verifier disagreement", "sandbox.oom": "Sandbox ran out of memory",
     "budget.killed": "Budget exhausted", "run.finished": "Run finished",
   };
-  return `<div class="timeline">${events.map((e) => {
+  const chart = gantt(state.trials, state.events, trialDescriber(state.run, state.events), fmtDuration);
+  const cut = state.eventsTruncated ? `<p class="muted small">This run has more events than one page holds; the timeline covers the first ${fmtNum(state.events.length)}.</p>` : "";
+  return `${cut}${chart}<div class="run-section-head"><h2>Events</h2><span class="muted small">Newest first</span></div><div class="timeline">${events.map((e) => {
     const d = e.data || {};
     let msg = "";
     let cls = "";
@@ -1260,7 +1394,7 @@ function viewTerminalLarge() {
       <div class="thead"><span>${esc(state.selectedTrial || "select a trial")} · agent stdout</span><div class="term-toolbar"><button data-terminal-copy>copy</button><button data-term-select>select trial</button></div></div>
       <div class="tbody" id="term-body" style="max-height:560px">${renderTerminalText()}</div>
     </div>
-    <div class="panel"><div class="panel-head"><strong class="small">Trials</strong><span class="faint tiny">${state.trials.length}</span></div><div class="panel-body" style="max-height:560px;overflow:auto">${state.trials.map((t) => `<button class="artifact" style="display:block;width:100%;text-align:left;margin-bottom:6px;background:${t.trial_id === state.selectedTrial ? "var(--panel-3)" : "var(--panel)"}" data-term-pick="${esc(t.trial_id)}"><div class="name">${esc(t.task_id)}</div><div class="meta"><span>${esc(t.state)}</span><span>${esc(t.model_id)}</span></div></button>`).join("")}</div></div>
+    <div class="panel"><div class="panel-head"><strong class="small">Trials</strong><span class="muted tiny">${state.trials.length}</span></div><div class="choice-list term-list">${state.trials.map((t) => `<button type="button" class="choice-card ${t.trial_id === state.selectedTrial ? "selected" : ""}" aria-pressed="${t.trial_id === state.selectedTrial}" data-term-pick="${esc(t.trial_id)}"><span class="choice-body"><span class="choice-title">${esc(t.task_id)}</span><span class="choice-meta">${esc(t.state)} · ${esc(t.model_id)}</span></span></button>`).join("")}</div></div>
   </div>`;
 }
 
@@ -1413,7 +1547,7 @@ async function downloadReport(format, runId = state.run?.run_id) {
 
 function bindRunTab() {
   $$("#run-tab [data-run-act]").forEach((button) => button.addEventListener("click", () => runAction(button.dataset.runAct)));
-  $$("[data-trial]").forEach((el) => el.addEventListener("click", () => openTrialDrawer(state.run.run_id, el.dataset.trial)));
+  $$("#run-tab [data-trial]").forEach((el) => el.addEventListener("click", () => openTrialDrawer(state.run.run_id, el.dataset.trial)));
   $$("[data-tfilter]").forEach((b) => b.addEventListener("click", () => { state.filter = b.dataset.tfilter; renderRunTab(); }));
   $$("[data-term-pick]").forEach((b) => b.addEventListener("click", () => { state.selectedTrial = b.dataset.termPick; state.liveLog = buildLogText(state.run.run_id, state.selectedTrial); renderRunTab(); }));
   $$("[data-term-select]").forEach((b) => b.addEventListener("click", pickTrial));
@@ -1421,7 +1555,7 @@ function bindRunTab() {
   $$("[data-tab-jump]").forEach((b) => b.addEventListener("click", (e) => { e.preventDefault(); state.tab = b.dataset.tabJump; renderRunShell(); }));
   $$("[data-terminal-copy]").forEach((b) => b.addEventListener("click", () => copy(state.liveLog || "")));
   $$("#run-tab [data-copy]").forEach((b) => b.addEventListener("click", () => copy(b.dataset.copy)));
-  if (state.tab === "overview") {
+  if (state.tab === "terminal") {
     const body = $("#term-body");
     if (body) body.scrollTop = body.scrollHeight;
   }
@@ -2592,7 +2726,7 @@ async function renderSetup(sessionId = "") {
   const step = s.step;
   app.innerHTML = `
     <div class="page-head setup-page-head">
-      <div><h1>${editing ? "Edit evaluation" : "New evaluation"}</h1></div>
+      <div><h1>${editing ? "Edit saved setup" : "New evaluation"}</h1>${editing ? '<p class="sub">The same saved session is updated in place, revalidated and audited.</p>' : ""}</div>
       <div class="flex gap-8 wrap"><a class="btn" href="#/runs">Runs</a><a class="btn btn-ghost" href="#/onboard">Manual onboarding</a></div>
     </div>
     <div class="stepper setup-stepper" aria-label="Setup steps">
@@ -2655,6 +2789,7 @@ function setupAside() {
     <hr class="sep" />
     <div class="kicker">This machine</div>
     <div class="muted small mt-8">${capacity ? `${esc(capacity.runtime)}${capacity.isolated ? " · isolated" : " · local process"}<br/>${capacity.docker_reachable ? "Docker reachable" : "Docker unavailable"}` : "Capacity unavailable"}</div>
+    <p class="muted small mt-8">No fake data: these values come from the API, and only key presence is ever returned.</p>
     ${capacity && concurrency.reason ? `<details class="small mt-8"><summary>How concurrency was chosen</summary><p class="muted">${esc(concurrency.reason)}</p></details>` : ""}
   </div>`;
 }
@@ -2831,6 +2966,7 @@ function setupReviewView() {
     </div>
     ${concurrency.source === "default" ? `<div class="notice warn mt-4"><div><strong>Capacity has no usable recommendation right now.</strong> ${esc(concurrency.reason)}</div></div>` : ""}
     ${warnings.length ? `<div class="notice warn mt-4"><div>${warnings.map(esc).join("<br/>")}</div></div>` : ""}
+    <p class="muted small mt-12">Start returns immediately: the setup is saved and the worker takes it from there, so you can close this page.</p>
     ${setupActions(true, "start")}
   </div>`;
 }
@@ -2860,7 +2996,7 @@ function setupStartingView() {
       ${SETUP_PHASE_ORDER.map((name, index) => `<div class="setup-stage ${index === activeIndex ? "active" : index < activeIndex ? "done" : ""}"><span class="stage-dot"></span><span>${esc(SETUP_PHASE_LABELS[name])}</span></div>`).join("")}
     </div>
     ${cancelRequested ? `<div class="notice warn mt-16"><div>Cancel requested. The job stops at the next phase boundary; a blocking clone or gate call cannot be interrupted mid-call.</div></div>` : ""}
-    <div class="muted small mt-16">You can reload this page to return to the same setup.</div>
+    <div class="muted small mt-16">Reloading this page resumes the same setup job.</div>
     <div class="flex gap-8 mt-16 wrap">
       ${active && !cancelRequested && s.sessionId ? `<button type="button" class="btn btn-small btn-ghost" data-setup-cancel>Cancel setup</button>` : ""}
       <a class="btn btn-small" href="#/runs">Leave and open runs</a>
@@ -3581,7 +3717,7 @@ async function renderSetupSession(sessionId, gen) {
 
 function setupSessionShell(session, body) {
   const progress = session.progress || {};
-  return `<div class="page-head"><div><div class="eyebrow">Saved setup session</div><h1>${esc(session.session_id)}</h1><div class="sub">${esc(session.repo?.repo_url || "")} · ${esc(session.scope || "full")} · ${dateTime(session.created_at)}</div></div><div class="flex gap-8 wrap">${badge(session.status)}<a class="btn" href="#/runs">Runs</a></div></div>
+  return `<div class="page-head"><div><div class="eyebrow">Saved setup</div><h1>${esc(session.session_id)}</h1><div class="sub">${esc(session.repo?.repo_url || "")} · ${esc(session.scope || "full")} · ${dateTime(session.created_at)}</div></div><div class="flex gap-8 wrap">${badge(session.status)}<a class="btn" href="#/runs">Runs</a></div></div>
   <div class="confidence mb-16"><span class="small">${Number(progress.percent || 0)}%</span><div class="bar"><i style="width:${Number(progress.percent || 0)}%"></i></div><span class="small">${esc(progress.message || "")}</span></div>
   ${body}`;
 }
@@ -3715,7 +3851,7 @@ async function renderHandoff() {
     // Do not re-render the form while polling: it would discard edits. Show a
     // read-only progress view until the handoff finishes.
     app.innerHTML = `
-      <div class="page-head"><div><div class="eyebrow">v2 handoff</div><h1>Handoff running</h1><div class="sub">The run continues in the worker if you leave this page. Progress is polled from the run API.</div></div></div>
+      <div class="page-head"><div><h1>Evaluation running</h1><div class="sub">The run continues in the worker if you leave this page. Progress is polled from the run API.</div></div></div>
       <div class="panel panel-body" style="max-width:760px;margin:0 auto">
         <div class="flex between center wrap gap-8"><div><div class="kicker">${esc(h.stage || "working")}</div><div class="card-title">${esc(result?.harness?.name || h.repoUrl || "repository")}</div></div>${run ? badge(run.status) : '<span class="spinner"></span>'}</div>
         ${run ? `<div class="stat-value mono mt-16">${progress.done}<span class="faint">/${progress.total || "?"}</span></div><div class="stat-label">${progress.pct}% terminal · ${esc(run.status)}</div><div class="confidence mt-8"><div class="bar"><i style="width:${progress.pct}%"></i></div></div>` : `<div class="loading-line mt-16"><span class="spinner"></span> cloning the exact commit and running the nine onboarding gates</div>`}
@@ -3728,7 +3864,7 @@ async function renderHandoff() {
 
   app.innerHTML = `
     <div class="page-head">
-      <div><h1>Handoff</h1><p class="sub">Start an evaluation in one request.</p></div>
+      <div><h1>Evaluate a repository</h1><p class="sub">One request runs onboarding, planning and the trials.</p></div>
       <a class="btn" href="#/onboard">Manual onboarding</a>
     </div>
 
@@ -4309,7 +4445,7 @@ async function renderAgents() {
   state.agents = data.items;
   const proposals = details.filter((d) => d && d.proposal).map((d) => d.proposal);
   app.innerHTML = `
-    <div class="page-head"><div><h1>Agents</h1></div><a class="btn" href="#/onboard">Onboard repository</a></div>
+    <div class="page-head"><div><h1>Agents</h1><p class="sub">Benchy ships one bounded deterministic onboarding agent. It proposes a harness manifest and nine gates decide whether it can freeze. Repair is the deterministic guardian on the run page.</p></div><a class="btn" href="#/onboard">Onboard repository</a></div>
 
     <div class="section-head"><div><h2>Proposals</h2><div class="sub">Human review of agent proposals. Approval records the decision; applying a recipe patch is not implemented in v2.</div></div></div>
     ${proposals.length ? `<div class="grid cols-2">${proposals.map(proposalCard).join("")}</div>` : `<div class="empty"><h3>No proposals yet</h3><p>Onboarding a repo records a HARNESS_MANIFEST proposal. Agent traces and proposals appear here.</p><a class="btn" href="#/onboard">Onboard a repo</a></div>`}
@@ -4415,13 +4551,14 @@ async function renderCompare() {
       const dc = (ra.cost.evaluated_usd ?? 0) - (rb.cost.evaluated_usd ?? 0);
       const scoreDelta = ra.denominator.score == null || rb.denominator.score == null ? null : (ra.denominator.score - rb.denominator.score) * 100;
       const costDeltaUnknown = costStatusOf(ra.cost.cost_status) === "UNKNOWN" || costStatusOf(rb.cost.cost_status) === "UNKNOWN";
-      currentResult.innerHTML = `<div class="grid cols-4 mb-16">
+      currentResult.innerHTML = `<div class="grid cols-4 mb-24 mt-24">
         <div class="card"><div class="kicker">Pass-rate difference</div><div class="stat-value mono">${scoreDelta == null ? "—" : `${scoreDelta >= 0 ? "+" : ""}${scoreDelta.toFixed(1)} pp`}</div><div class="stat-label">A minus B</div></div>
-        <div class="card"><div class="kicker">Delta cost</div><div class="stat-value mono">${costDeltaUnknown ? "unknown" : `${dc >= 0 ? "+" : ""}${fmtMoney(dc)}`}</div><div class="stat-label">${fmtCost(ra.cost.evaluated_usd, ra.cost.cost_status, ra.cost.price_known)} vs ${fmtCost(rb.cost.evaluated_usd, rb.cost.cost_status, rb.cost.price_known)}</div></div>
+        <div class="card"><div class="kicker">Delta cost</div><div class="stat-value mono">${costDeltaUnknown ? "unknown" : `${dc < 0 ? "−" : "+"}${fmtMoney(Math.abs(dc))}`}</div><div class="stat-label">${fmtCost(ra.cost.evaluated_usd, ra.cost.cost_status, ra.cost.price_known)} vs ${fmtCost(rb.cost.evaluated_usd, rb.cost.cost_status, rb.cost.price_known)}</div></div>
         <div class="card"><div class="kicker">Unpaired</div><div class="stat-value mono">${ids.filter((id) => !mapA[id] || !mapB[id]).length}</div><div class="stat-label">excluded from win/loss</div></div>
         <div class="card"><div class="kicker">Evidence</div><div class="small mt-8"><a class="link" href="#/runs/${encodeURIComponent(l)}">A report</a><br/><a class="link" href="#/runs/${encodeURIComponent(r)}">B report</a></div></div>
       </div>
-      <div class="panel flush"><table><thead><tr><th>Task</th><th>Run A</th><th>Run B</th><th>Delta</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>
+      ${dumbbell(ids.map((id) => ({ id, a: mapA[id], b: mapB[id] })))}
+      <details><summary>Counts per task (passed / failed / excluded)</summary><div class="table-wrap"><table><thead><tr><th>Task</th><th>Run A</th><th>Run B</th><th>Delta</th></tr></thead><tbody>${rows.join("")}</tbody></table></div></details>
       <div class="notice info mt-12"><div>With one trial per task this is a description, not a significance claim. Paired exclusions stay outside the arithmetic.</div></div>`;
     } catch (err) {
       const currentResult = $("#cmp-result");
