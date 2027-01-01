@@ -144,6 +144,7 @@ def test_smoke_gate_uses_derived_floor_not_four(context, tmp_path, monkeypatch):
     )
     gateway = types.SimpleNamespace(
         port=1,
+        token="stub-token",
         base_url="http://127.0.0.1:1",
         stats=types.SimpleNamespace(calls=1, errors=0),
         start=lambda: None,

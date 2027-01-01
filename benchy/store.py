@@ -47,11 +47,18 @@ from benchy.domain import (
     SourceRepo,
     TaskDef,
     Trial,
+    is_scored_measurement,
 )
 from benchy.errors import Conflict, NotFound
 from benchy.gate_diagnostics import classify_gate_report
+from benchy.gateway import TOKEN_PREFIX, redact_tokens
 from benchy.hashing import canonical_json, now, sha256_json
 from benchy.states import LeaseStatus, ManifestStatus, RunStatus, TrialState
+
+# SQL twin of domain.is_scored_measurement.
+_SCORED_SQL = (
+    "(excluded=0 AND (COALESCE(verdict,'') IN ('PASS','FAIL') OR failure_class='MODEL_FAIL'))"
+)
 
 _SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -207,7 +214,8 @@ CREATE TABLE IF NOT EXISTS runs (
   created_at REAL NOT NULL,
   started_at REAL,
   finished_at REAL,
-  updated_at REAL NOT NULL
+  updated_at REAL NOT NULL,
+  active_s REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_runs_project ON runs(project_id, created_at);
@@ -603,6 +611,7 @@ class Store:
         self._conn.executescript(_SCHEMA)
         self._migrate_checkpoint_sequence()
         self._migrate_setup_job_sequence()
+        self._migrate_run_active_time()
         # Artifact blobs are written by the bundle/evidence service, but the
         # index lives here so every reference is queryable.
         self.settings.artifacts_dir.mkdir(parents=True, exist_ok=True)
@@ -690,6 +699,36 @@ class Store:
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_setup_jobs_seq "
                 "ON setup_jobs(seq)"
             )
+
+    def _migrate_run_active_time(self) -> None:
+        """Add the active-execution clock to databases that predate it.
+
+        Earlier releases measured the wall-clock budget from ``started_at`` and
+        never recorded execution time, so an existing run starts at zero and
+        gets its declared budget once more rather than being charged downtime.
+        """
+        with self._tx() as c:
+            columns = {row["name"] for row in c.execute("PRAGMA table_info(runs)")}
+            if "active_s" not in columns:
+                c.execute("ALTER TABLE runs ADD COLUMN active_s REAL NOT NULL DEFAULT 0")
+
+    def add_active_time(self, run_id: str, seconds: float) -> None:
+        """Durably charge active execution time against a run."""
+        if seconds <= 0:
+            return
+        with self._tx() as c:
+            c.execute(
+                "UPDATE runs SET active_s = active_s + ? WHERE run_id=?",
+                (float(seconds), run_id),
+            )
+
+    def runs_awaiting_execution(self) -> list[str]:
+        """Run ids that have a trial the queue could claim right now."""
+        rows = self._all(
+            "SELECT DISTINCT t.run_id AS run_id FROM trials t JOIN runs r ON r.run_id = t.run_id "
+            "WHERE t.state='PENDING' AND r.status IN ('QUEUED','RUNNING')"
+        )
+        return [r["run_id"] for r in rows]
 
     def close(self) -> None:
         with self._lock:
@@ -1419,6 +1458,7 @@ class Store:
             started_at=row["started_at"],
             finished_at=row["finished_at"],
             labels=json.loads(row["labels_json"] or "{}"),
+            active_s=float(row["active_s"] or 0.0),
         )
 
     def list_runs(
@@ -1798,8 +1838,8 @@ class Store:
     def save_trial(self, trial: Trial, *, fence: int | None = None) -> bool:
         """Persist a trial. With ``fence``, a stale worker write is rejected."""
         with self._tx() as c:
-            where = "trial_id=?"
-            params_tail: list[Any] = [trial.trial_id]
+            where = f"trial_id=? AND NOT ({_SCORED_SQL} AND ? <> 'VERDICT')"
+            params_tail: list[Any] = [trial.trial_id, trial.state.value]
             if fence is not None:
                 where += " AND lease_fence=?"
                 params_tail.append(int(fence))
@@ -1876,8 +1916,9 @@ class Store:
             else:
                 sets.append(f"{key}=?")
                 params.append(value)
-        where = "trial_id=?"
-        params.append(trial_id)
+        # A scored measurement can never be moved out of VERDICT.
+        where = f"trial_id=? AND NOT ({_SCORED_SQL} AND ? <> 'VERDICT')"
+        params.extend([trial_id, state.value])
         if fence is not None:
             where += " AND lease_fence=?"
             params.append(int(fence))
@@ -1888,12 +1929,48 @@ class Store:
             self._notify()
         return ok
 
-    def requeue_trial(self, trial_id: str, *, reason: str) -> bool:
-        trial = self.get_trial(trial_id)
+    def ensure_retryable(self, trial: Trial) -> None:
+        """Refuse to re-run a trial that is scored or still executing."""
+        if is_scored_measurement(trial.verdict, trial.excluded, trial.failure_class):
+            verdict = trial.verdict.value if trial.verdict else trial.failure_class.value
+            raise Conflict(
+                f"trial {trial.trial_id} is a scored measurement ({verdict}) and cannot be "
+                "retried; only infrastructure failures and excluded trials can. Start a new "
+                "run to measure this task again."
+            )
         if trial.state in {TrialState.PENDING, TrialState.PROVISIONING, TrialState.READY,
                            TrialState.RUNNING, TrialState.COLLECTING, TrialState.VERIFYING}:
-            raise Conflict(f"trial {trial_id} is already active ({trial.state.value})")
+            raise Conflict(f"trial {trial.trial_id} is already active ({trial.state.value})")
+
+    def requeue_trial(self, trial_id: str, *, reason: str) -> bool:
         with self._tx() as c:
+            row = c.execute("SELECT * FROM trials WHERE trial_id=?", (trial_id,)).fetchone()
+            if row is None:
+                raise NotFound(f"trial not found: {trial_id}")
+            trial = self._trial_row(row)
+            self.ensure_retryable(trial)
+            run = c.execute("SELECT status FROM runs WHERE run_id=?", (trial.run_id,)).fetchone()
+            if run is not None and run["status"] == RunStatus.CANCELLED.value:
+                raise Conflict("a cancelled run cannot retry a trial; start a new run")
+            # The outcome being replaced is kept in the event log, committed in
+            # the same transaction that clears it from the trial row.
+            superseded = self._insert_event(
+                c,
+                trial.run_id,
+                "trial.superseded",
+                {
+                    "reason": reason,
+                    "attempts": trial.attempts,
+                    "state": trial.state.value,
+                    "verdict": trial.verdict.value if trial.verdict else None,
+                    "failure_class": trial.failure_class.value,
+                    "excluded": trial.excluded,
+                    "exclude_reason": trial.exclude_reason,
+                    "cost_usd": trial.cost_usd,
+                    "evidence": dict(trial.evidence or {}),
+                },
+                trial_id=trial_id,
+            )
             c.execute(
                 "UPDATE trials SET state='PENDING', verdict=NULL, failure_class='NONE', excluded=0,"
                 "exclude_reason='', lease_fence=0, updated_at=? WHERE trial_id=?",
@@ -1903,6 +1980,7 @@ class Store:
                 "UPDATE leases SET status='RELEASED' WHERE trial_id=? AND status='ACTIVE'",
                 (trial_id,),
             )
+        self._append_jsonl(superseded)
         self._notify()
         return True
 
@@ -2433,39 +2511,60 @@ class Store:
         actor: Optional[dict[str, str]] = None,
         mirror: bool = True,
     ) -> Event:
-        actor = actor or {"type": "system", "id": "benchy"}
         with self._tx() as c:
-            row = c.execute(
-                "SELECT COALESCE(MAX(seq),0) AS s FROM events WHERE run_id=?", (run_id,)
-            ).fetchone()
-            seq = int(row["s"] or 0) + 1
-            event = Event(
-                seq=seq,
-                run_id=run_id,
-                kind=kind,
-                data=dict(data or {}),
-                trial_id=trial_id,
-                node_id=node_id,
-                actor=actor,
-            )
-            c.execute(
-                "INSERT INTO events(run_id,seq,event_id,ts,kind,trial_id,node_id,actor_json,data_json) "
-                "VALUES(?,?,?,?,?,?,?,?,?)",
-                (
-                    run_id,
-                    seq,
-                    event.event_id,
-                    event.ts,
-                    kind,
-                    trial_id,
-                    node_id,
-                    canonical_json(event.actor),
-                    canonical_json(event.data),
-                ),
+            event = self._insert_event(
+                c, run_id, kind, data, trial_id=trial_id, node_id=node_id, actor=actor
             )
         if mirror:
             self._append_jsonl(event)
         self._notify()
+        return event
+
+    @staticmethod
+    def _insert_event(
+        c: sqlite3.Connection,
+        run_id: str,
+        kind: str,
+        data: Optional[dict[str, Any]] = None,
+        *,
+        trial_id: Optional[str] = None,
+        node_id: Optional[str] = None,
+        actor: Optional[dict[str, str]] = None,
+    ) -> Event:
+        """Append one event inside the caller's transaction."""
+        actor = actor or {"type": "system", "id": "benchy"}
+        data = dict(data or {})
+        encoded = canonical_json(data)
+        if TOKEN_PREFIX in encoded:  # harness output can echo its token
+            data = json.loads(redact_tokens(encoded))
+        row = c.execute(
+            "SELECT COALESCE(MAX(seq),0) AS s FROM events WHERE run_id=?", (run_id,)
+        ).fetchone()
+        seq = int(row["s"] or 0) + 1
+        event = Event(
+            seq=seq,
+            run_id=run_id,
+            kind=kind,
+            data=dict(data or {}),
+            trial_id=trial_id,
+            node_id=node_id,
+            actor=actor,
+        )
+        c.execute(
+            "INSERT INTO events(run_id,seq,event_id,ts,kind,trial_id,node_id,actor_json,data_json) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (
+                run_id,
+                seq,
+                event.event_id,
+                event.ts,
+                kind,
+                trial_id,
+                node_id,
+                canonical_json(event.actor),
+                canonical_json(event.data),
+            ),
+        )
         return event
 
     def _append_jsonl(self, event: Event) -> None:

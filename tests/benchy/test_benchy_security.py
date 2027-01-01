@@ -200,10 +200,12 @@ def test_gateway_bind_tracks_the_docker_engine_shape(context, monkeypatch):
         (False, "172.18.0.1"),
     ):
         monkeypatch.setattr(factory.subprocess, "run", fake_run)
+        monkeypatch.setattr(factory, "_can_bind", lambda _host: True)
         bind, advertise = factory.GroupManager(
             context.settings, context.store, runtime="docker"
         ).gateway_bind()
-        assert bind == "0.0.0.0"
+        # Desktop needs every interface; a native engine only the bridge.
+        assert bind == ("0.0.0.0" if desktop else expected)
         assert advertise == expected
 
 

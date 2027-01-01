@@ -484,8 +484,10 @@ class HandoffService:
         if atype in {ActionType.RESTART_TRIAL, ActionType.REQUEUE}:
             if not trial_id:
                 return self._failed(action, "trial_id is required")
-            trial = store.get_trial(trial_id)
-            store.requeue_trial(trial_id, reason=f"repair {atype.value}: {action.reason}")
+            try:
+                store.requeue_trial(trial_id, reason=f"repair {atype.value}: {action.reason}")
+            except Conflict as exc:
+                return self._failed(action, str(exc))
             if run.status is RunStatus.COMPLETED:
                 store.set_run_status(run.run_id, RunStatus.QUEUED)
         elif atype is ActionType.REBUILD_ENV:
@@ -494,7 +496,10 @@ class HandoffService:
             trial = store.get_trial(trial_id)
             # Fresh environment: the previous checkpoint must not be trusted.
             trial.env_digest = ""
-            store.requeue_trial(trial_id, reason=f"repair REBUILD_ENV: {action.reason}")
+            try:
+                store.requeue_trial(trial_id, reason=f"repair REBUILD_ENV: {action.reason}")
+            except Conflict as exc:
+                return self._failed(action, str(exc))
             if run.status is RunStatus.COMPLETED:
                 store.set_run_status(run.run_id, RunStatus.QUEUED)
         elif atype is ActionType.QUARANTINE_TASK:

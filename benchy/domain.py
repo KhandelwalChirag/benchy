@@ -483,12 +483,28 @@ class ModelRef:
 # ---------------------------------------------------------------------------
 
 
+# Time a worker may spend actively executing one run (downtime, pauses and time
+# waiting in the queue do not count). One day: unattended runs over several
+# benchmarks take many hours, while a runaway run is still stopped. Per-trial
+# timeouts and the USD/token caps bound it much earlier.
+DEFAULT_MAX_WALL_CLOCK_S = 24 * 3600
+
+
+def is_scored_measurement(
+    verdict: "Optional[Verdict]", excluded: bool, failure_class: "FailureClass"
+) -> bool:
+    """True when a trial is in the denominator and must never be re-rolled."""
+    return not excluded and (
+        verdict in (Verdict.PASS, Verdict.FAIL) or failure_class is FailureClass.MODEL_FAIL
+    )
+
+
 @dataclass
 class Budget:
     max_usd: Optional[float] = 5.0
     max_prompt_tokens: int = 2_000_000
     max_completion_tokens: int = 200_000
-    max_wall_clock_s: int = 3600
+    max_wall_clock_s: int = DEFAULT_MAX_WALL_CLOCK_S
     # Per-run per-trial timeout override. None preserves the task/manifest
     # resolution path; the value is still clamped by max_wall_clock_s and the
     # runtime ceiling, so a run cannot authorize an unbounded trial.
@@ -530,7 +546,9 @@ class Budget:
             max_completion_tokens=_int(
                 data.get("max_completion_tokens"), "max_completion_tokens", 200_000
             ),
-            max_wall_clock_s=_int(data.get("max_wall_clock_s"), "max_wall_clock_s", 3600),
+            max_wall_clock_s=_int(
+                data.get("max_wall_clock_s"), "max_wall_clock_s", DEFAULT_MAX_WALL_CLOCK_S
+            ),
             trial_timeout_s=(
                 None if override is None else _int(override, "budget.trial_timeout_s", 0)
             ),
@@ -817,6 +835,9 @@ class Run:
     finished_at: Optional[float] = None
     labels: dict[str, str] = field(default_factory=dict)
     schema_version: int = SCHEMA_VERSION
+    # Seconds a worker has spent actively executing this run; the figure the
+    # wall-clock budget is measured against.
+    active_s: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -833,6 +854,7 @@ class Run:
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "labels": dict(self.labels),
+            "active_s": self.active_s,
         }
 
 

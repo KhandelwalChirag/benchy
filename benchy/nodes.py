@@ -1197,7 +1197,8 @@ def _requeue_as_node_lost(
     with store._tx() as c:  # noqa: SLF001 - same-store helper, shared tx domain
         c.execute(
             "UPDATE trials SET state=?, failure_class='NODE_LOST', excluded=?, "
-            "exclude_reason=?, verdict=NULL, lease_fence=0, updated_at=? WHERE trial_id=?",
+            "exclude_reason=?, verdict=NULL, lease_fence=0, updated_at=? WHERE trial_id=? "
+            "AND state NOT IN ('VERDICT','DEAD')",
             (
                 new_state,
                 0 if retryable else 1,

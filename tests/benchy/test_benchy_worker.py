@@ -6,6 +6,7 @@ import time
 import pytest
 
 from benchy.states import RunStatus, TrialState
+from trial_fixtures import exclude_as_infra
 
 
 def _wait_until(predicate, timeout_s: float = 20.0, interval_s: float = 0.02):
@@ -181,6 +182,7 @@ def test_completed_trial_is_not_reexecuted_when_another_is_requeued(context, run
     assert all(t.state is TrialState.VERDICT for t in trials)
     first_attempts = {t.trial_id: t.attempts for t in trials}
     target = trials[0]
+    exclude_as_infra(context, target.trial_id)
     context.runs.retry_trial(run.run_id, target.trial_id, reason="manual retry fixture")
     context.worker.drain(timeout_s=30)
     after = {t.trial_id: t.attempts for t in context.store.list_trials(run.run_id)}
@@ -190,11 +192,9 @@ def test_completed_trial_is_not_reexecuted_when_another_is_requeued(context, run
             assert attempts == first_attempts[trial_id]
 
 
-def test_wall_clock_deadline_cancels_and_discloses(context, run_factory, monkeypatch):
-    import time
-
+def test_wall_clock_deadline_cancels_and_discloses(context, run_factory):
     run = run_factory(tasks=["add-two-numbers"], start=True)
-    monkeypatch.setattr("benchy.run_service.now", lambda: time.time() + 10_000)
+    context.store.add_active_time(run.run_id, run.spec.budget.max_wall_clock_s + 1)
     final = context.runs.enforce_deadline(run.run_id)
     assert final.status is RunStatus.CANCELLED
     trial = context.store.get_trial(context.store.list_trials(run.run_id)[0].trial_id)
@@ -258,6 +258,7 @@ class _UnreachableGatewayGroup:
 
 class _GatewayStub:
     base_url = "http://host.docker.internal:47123/v1"
+    token = "stub-token"
 
 
 def test_gateway_connection_error_is_infra_model_not_harness_crash(context, run_factory):

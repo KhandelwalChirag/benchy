@@ -6,6 +6,8 @@
 const API = "/api/v1";
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+/* Mirrors DEFAULT_MAX_WALL_CLOCK_S in benchy/domain.py (24 h of active execution time). */
+const DEFAULT_MAX_WALL_CLOCK_S = 86400;
 
 /* Async renders capture the route generation they started with. Any write
  * after an await goes through pageHost()/isCurrent() so a slow request cannot
@@ -22,7 +24,7 @@ const blankSetupForm = () => ({
   provider: "", modelRef: "", modelMode: "configured", baseUrl: "",
   apiKey: "", apiKeyEnv: "", useEnvKey: false,
   assistantHarness: "builtin",
-  trialsPerTask: 1, verificationRepeats: 2, maxUsd: 5, maxWallClockS: 3600,
+  trialsPerTask: 1, verificationRepeats: 2, maxUsd: 5, maxWallClockS: DEFAULT_MAX_WALL_CLOCK_S,
   concurrency: null,
 });
 
@@ -2728,7 +2730,7 @@ function setupReviewView() {
       <div class="field"><label for="setup-max-usd">Budget (USD)</label><input id="setup-max-usd" type="number" min="0" step="0.5" value="${f.maxUsd ?? ""}" /></div>
     </div>
     <div class="form-row">
-      <div class="field"><label for="setup-wall-clock">Max wall clock (seconds)</label><input id="setup-wall-clock" type="number" min="1" max="604800" value="${Number(f.maxWallClockS || 3600)}" /></div>
+      <div class="field"><label for="setup-wall-clock">Max active run time (seconds)</label><input id="setup-wall-clock" type="number" min="1" max="604800" value="${Number(f.maxWallClockS || DEFAULT_MAX_WALL_CLOCK_S)}" /></div>
       <div class="field"><span class="kicker">Estimated trials</span><div class="estimate-box"><strong class="mono">${est.trials}</strong><span class="muted small">${est.tasks} task rows × ${Number(f.trialsPerTask || 1)} trial(s) × 1 model</span></div></div>
     </div>
     <div class="form-row mt-16">
@@ -3894,7 +3896,7 @@ async function buildPlan() {
     const run = await api("/runs", { method: "POST", body: {
       harness_manifest_id: v.harness, benchmark_version_id: v.benchmark,
       arms: [{ benchmark_version_id: v.benchmark, model_ids: v.models }],
-      task_ids: v.tasks, trials_per_task: v.trials, budget: { max_usd: v.budget, max_prompt_tokens: v.promptCap, max_completion_tokens: 200000, max_wall_clock_s: 3600 },
+      task_ids: v.tasks, trials_per_task: v.trials, budget: { max_usd: v.budget, max_prompt_tokens: v.promptCap, max_completion_tokens: 200000, max_wall_clock_s: DEFAULT_MAX_WALL_CLOCK_S },
       concurrency: { max_trials: v.concurrency, max_per_node: v.concurrency },
       retries: { max_infra: 2, max_verifier: 1 }, verification: { repeats: v.repeats }, metadata,
     }, idempotencyKey: uid() });

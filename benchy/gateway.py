@@ -3,7 +3,9 @@
 Every model call made by an evaluated harness passes through one gateway
 instance for one trial. It:
 
-- owns the upstream credential (the sandbox only ever sees a placeholder),
+- owns the upstream credential (the sandbox only ever sees a per-instance
+  token, which is required on every HTTP request and redacted from anything
+  Benchy stores),
 - records request/response metadata and a full transcript artifact,
 - costs the call from the frozen price table for this run,
 - enforces prompt/completion token caps and the remaining USD budget,
@@ -15,7 +17,10 @@ Logging failure is non-fatal: a broken log must not break a measurement.
 
 from __future__ import annotations
 
+import hmac
 import json
+import re
+import secrets
 import socket
 import threading
 import time
@@ -42,6 +47,23 @@ _HOP_BY_HOP = {
     "host",
     "content-length",
 }
+
+
+# Gateway tokens carry a fixed prefix so they can be recognised and removed from
+# events, transcripts and evidence by any process, even after the gateway died.
+TOKEN_PREFIX = "benchy-gw-"
+_TOKEN_RE = re.compile(TOKEN_PREFIX + r"[A-Za-z0-9_-]{32,}")
+_TOKEN_BYTES_RE = re.compile(_TOKEN_RE.pattern.encode("ascii"))
+_REDACTED_TOKEN = TOKEN_PREFIX + "[redacted]"
+# Client credential headers. The gateway owns the upstream credential.
+_CLIENT_AUTH_HEADERS = {"authorization", "x-api-key"}
+
+
+def redact_tokens(value: Any) -> Any:
+    """Remove gateway tokens from text or bytes."""
+    if isinstance(value, bytes):
+        return _TOKEN_BYTES_RE.sub(_REDACTED_TOKEN.encode("ascii"), value)
+    return _TOKEN_RE.sub(_REDACTED_TOKEN, value)
 
 
 def estimate_prompt_tokens(messages: Any) -> int:
@@ -208,6 +230,9 @@ class Gateway:
     def __init__(self, config: GatewayConfig):
         self.config = config
         self.stats = GatewayStats()
+        # The harness is handed this as its API key. HTTP requests without it
+        # are refused; in-process ``forward()`` callers are already trusted.
+        self.token = TOKEN_PREFIX + secrets.token_urlsafe(32)
         self._lock = threading.RLock()
         self._server: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
@@ -304,9 +329,9 @@ class Gateway:
     ) -> urllib.request.Request:
         request = urllib.request.Request(url=url, data=body or None, method=method)
         for key, value in headers.items():
-            if key.lower() in _HOP_BY_HOP:
+            if key.lower() in _HOP_BY_HOP or key.lower() in _CLIENT_AUTH_HEADERS:
                 continue
-            if key.lower() == "authorization" and self.config.upstream_api_key:
+            if TOKEN_PREFIX in value:
                 continue
             request.add_header(key, value)
         if self.config.upstream_api_key:
@@ -349,6 +374,9 @@ class Gateway:
         self, method: str, path: str, headers: dict[str, str], body: bytes
     ) -> tuple[int, dict[str, str], bytes, dict[str, Any], bool]:
         """Return (status, headers, body, parsed_request, streamed)."""
+        # The token never travels upstream, even if a harness echoes it.
+        path = redact_tokens(path)
+        body = redact_tokens(body) if body else body
         try:
             request_body = json.loads(body.decode("utf-8")) if body else {}
         except (json.JSONDecodeError, UnicodeDecodeError):
@@ -463,6 +491,18 @@ class Gateway:
         return 429, {"Content-Type": "application/json"}, payload, request_body, False
 
     # -- accounting -------------------------------------------------------
+
+    def authorized(self, headers: Any) -> bool:
+        """Constant-time check of the token in any supported header."""
+        candidates = [str(headers.get("x-api-key") or "")]
+        scheme, _, credential = str(headers.get("Authorization") or "").partition(" ")
+        if scheme.lower() == "bearer":
+            candidates.append(credential.strip())
+        expected = self.token.encode("ascii")
+        matched = False
+        for candidate in candidates:
+            matched |= hmac.compare_digest(candidate.encode("utf-8", "replace"), expected)
+        return matched
 
     def record(
         self,
@@ -595,7 +635,7 @@ class Gateway:
         try:
             if self._log_path is not None:
                 with open(self._log_path, "a", encoding="utf-8") as f:
-                    f.write(canonical_json(record.to_dict()) + "\n")
+                    f.write(redact_tokens(canonical_json(record.to_dict())) + "\n")
             if self._transcript_path is not None:
                 line = {
                     "ts": record.ts,
@@ -617,7 +657,7 @@ class Gateway:
                     "status": record.status,
                 }
                 with open(self._transcript_path, "a", encoding="utf-8") as f:
-                    f.write(canonical_json(line) + "\n")
+                    f.write(redact_tokens(canonical_json(line)) + "\n")
         except OSError:
             pass
 
@@ -644,7 +684,23 @@ def _handler(gateway: Gateway):
             self.end_headers()
             self.wfile.write(payload)
 
+        def _reject(self) -> None:
+            # Refused before the body is read, the budget is touched or the
+            # upstream is called; the unread body ends the connection.
+            self.close_connection = True
+            self._send(
+                401,
+                {"Content-Type": "application/json", "Connection": "close"},
+                b'{"error":{"message":"benchy gateway: missing or invalid token",'
+                b'"type":"authentication_error"}}',
+            )
+
         def do_GET(self) -> None:  # noqa: N802
+            if not self.path.rstrip("/").endswith("/healthz") and not gateway.authorized(
+                self.headers
+            ):
+                self._reject()
+                return
             if self.path.rstrip("/").endswith("/models"):
                 payload = json.dumps(
                     {
@@ -666,6 +722,9 @@ def _handler(gateway: Gateway):
             self._send(404, {"Content-Type": "application/json"}, b'{"error":"not found"}')
 
         def do_POST(self) -> None:  # noqa: N802
+            if not gateway.authorized(self.headers):
+                self._reject()
+                return
             body = self._read()
             try:
                 status, headers, payload, _, _ = gateway.forward(

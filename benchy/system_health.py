@@ -583,8 +583,7 @@ class SystemHealthService:
             )
         )
 
-        docker_required = str(self.settings.runtime).lower() == "docker"
-        docker_optional = str(self.settings.runtime).lower() in {"auto", ""}
+        docker_required = str(self.settings.runtime).lower() in {"docker", "auto", ""}
         if docker.get("reachable"):
             docker_status = "pass"
             docker_detail = (
@@ -596,12 +595,6 @@ class SystemHealthService:
             docker_detail = (
                 f"Docker runtime is configured but the daemon is unreachable: "
                 f"{docker.get('error') or 'unknown error'}"
-            )
-        elif docker_optional:
-            docker_status = "warn"
-            docker_detail = (
-                "Docker is not reachable; the auto runtime falls back to local "
-                f"process mode without isolation ({docker.get('error') or 'unknown error'})"
             )
         else:
             docker_status = "pass"
@@ -1183,9 +1176,7 @@ class SystemHealthService:
             configured = str((checks.get("runtime") or {}).get("data", {}).get("configured", ""))
             severity_value = (
                 "critical"
-                if configured == "docker"
-                else "warning"
-                if configured in {"auto", ""}
+                if configured in {"docker", "auto", ""}
                 else "info"
             )
             add(

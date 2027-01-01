@@ -25,6 +25,7 @@ from benchy.config import Settings
 from benchy.context import AppContext
 from benchy.costing import display_cost, normalize_status
 from benchy.demo import run_demo, wait_for_run
+from benchy.domain import DEFAULT_MAX_WALL_CLOCK_S
 from benchy.doctor import run_doctor
 from benchy.errors import BenchyError, HandoffBlocked
 from benchy.hashing import canonical_json
@@ -1779,7 +1780,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-usd", type=float, default=5.0)
     p.add_argument("--max-prompt-tokens", type=int, default=2_000_000)
     p.add_argument("--max-completion-tokens", type=int, default=200_000)
-    p.add_argument("--max-seconds", type=int, default=3600)
+    p.add_argument(
+        "--max-seconds",
+        type=int,
+        default=DEFAULT_MAX_WALL_CLOCK_S,
+        help="cap on active execution time for the run; downtime does not count",
+    )
     p.add_argument(
         "--trial-timeout",
         type=int,

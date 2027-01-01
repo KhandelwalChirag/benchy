@@ -14,6 +14,7 @@ from benchy.demo import wait_for_run
 from benchy.domain import Trial
 from benchy.errors import NotFound
 from benchy.states import RunStatus, TrialState
+from trial_fixtures import exclude_as_infra
 
 
 @contextmanager
@@ -466,6 +467,7 @@ def test_cli_run_lifecycle_default_is_a_summary_and_json_is_the_payload(
     done = run_factory(tasks=["write-greeting"])
     wait_for_run(context, done.run_id, timeout_s=60)
     trial_id = context.store.list_trials(done.run_id)[0].trial_id
+    exclude_as_infra(context, trial_id)
     retry = ["run", "retry", "--url", api_server, done.run_id, "--trial-id", trial_id]
     assert main(retry) == 0
     out = capsys.readouterr().out

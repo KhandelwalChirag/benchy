@@ -471,6 +471,8 @@ class RunService:
         if run.status not in {RunStatus.DRAFT, RunStatus.PLANNED}:
             raise Conflict(f"run is {run.status.value}; it cannot start")
         self.ensure_single_build()
+        # Fail before any trial starts when the sandbox runtime is missing.
+        self.groups.require_runtime()
         plan = run.plan or self.plan(run_id)
         run = self.store.get_run(run_id)
         if not plan.budget_ok:
@@ -616,7 +618,7 @@ class RunService:
         trial.failure_class = failure_class
         trial.verdict = None
         trial.exclude_reason = reason
-        self.store.set_trial_state(
+        if not self.store.set_trial_state(
             trial.trial_id,
             TrialState.DEAD,
             excluded=True,
@@ -625,7 +627,8 @@ class RunService:
             exclude_reason=reason,
             evidence=trial.evidence,
             verification=trial.verification,
-        )
+        ):
+            return  # it was scored in the meantime; that result stands
         lease = self.store.active_lease(trial.trial_id)
         if lease:
             self.store.release_lease(lease.lease_id, fence=lease.fence)
@@ -673,6 +676,8 @@ class RunService:
             raise NotFound("trial does not belong to this run")
         if run.status is RunStatus.CANCELLED:
             raise Conflict("a cancelled run cannot retry a trial; start a new run")
+        # Refuse before writing any audit record that would claim a retry.
+        self.store.ensure_retryable(trial)
         action_payload = dict(payload or {})
         actor = {"type": actor_type or "human", "id": actor_id or "local"}
         action = Action.create(
@@ -687,11 +692,12 @@ class RunService:
         )
         action.status = ActionStatus.SUCCEEDED
         action.result = {"retried": True, "reason": reason}
+        # The store re-checks atomically, so the requeue goes first.
+        self.store.requeue_trial(trial_id, reason=reason)
         self.store.save_action(action)
         self.store.append_event(
             run_id, "action.proposed", action.to_dict(), trial_id=trial_id, actor=actor
         )
-        self.store.requeue_trial(trial_id, reason=reason)
         self.store.update_action(action.action_id, status=ActionStatus.SUCCEEDED, result=action.result)
         self.store.append_event(
             run_id, "action.succeeded", action.to_dict(), trial_id=trial_id, actor=actor
@@ -750,15 +756,13 @@ class RunService:
         run = self.store.get_run(run_id)
         if run.status not in {RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.PAUSED}:
             return run
-        if not run.started_at and not run.created_at:
-            return run
-        base = float(run.started_at or run.created_at)
-        deadline = base + float(run.spec.budget.max_wall_clock_s)
-        if now() < deadline:
+        # Measured in active execution time (charged by the worker), so a
+        # restart, a pause or a queue wait never consumes the budget.
+        if run.active_s < float(run.spec.budget.max_wall_clock_s):
             return run
         reason = (
-            f"BUDGET_EXHAUSTED: run wall-clock deadline exceeded "
-            f"({int(run.spec.budget.max_wall_clock_s)}s)"
+            f"BUDGET_EXHAUSTED: run wall-clock budget exceeded "
+            f"({int(run.spec.budget.max_wall_clock_s)}s of active execution)"
         )
         for trial in self.store.list_trials(run_id):
             if trial.state in {TrialState.VERDICT, TrialState.DEAD}:

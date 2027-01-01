@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import posixpath
+import re
 import shlex
 import shutil
 import subprocess
@@ -54,6 +55,58 @@ def _tree_scan_command(target: str) -> str:
 # check-then-build sequence let N workers build the same tag concurrently.
 _BUILD_LOCKS: dict[str, threading.Lock] = {}
 _BUILD_LOCKS_GUARD = threading.Lock()
+
+
+# docker stats prints memory in binary units and network I/O in decimal ones.
+_SIZE_UNITS = {
+    "b": 1,
+    "kb": 10**3, "mb": 10**6, "gb": 10**9, "tb": 10**12, "pb": 10**15,
+    "kib": 2**10, "mib": 2**20, "gib": 2**30, "tib": 2**40, "pib": 2**50,
+}
+_SIZE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?(?:e\+?\d+)?)\s*([a-z]*)\s*$", re.IGNORECASE)
+
+
+def _bytes(text: Any) -> Optional[int]:
+    """``"1.5MiB"`` -> bytes; None when docker reports no value (``--``)."""
+    match = _SIZE_RE.match(str(text or ""))
+    if not match:
+        return None
+    unit = _SIZE_UNITS.get(match.group(2).lower() or "b")
+    return None if unit is None else int(round(float(match.group(1)) * unit))
+
+
+def _percent(text: Any) -> Optional[float]:
+    try:
+        return float(str(text or "").strip().rstrip("%"))
+    except ValueError:
+        return None
+
+
+def _memory(text: Any) -> tuple[Optional[int], Optional[int]]:
+    used, _, limit = str(text or "").partition("/")
+    return _bytes(used), _bytes(limit)
+
+
+def _int_or_zero(text: Any) -> int:
+    try:
+        return int(str(text).strip())
+    except ValueError:
+        return 0
+
+
+def _parse_stats(raw: dict) -> dict:
+    """One ``docker stats --format '{{json .}}'`` row; unknown values are omitted."""
+    mem_used, mem_limit = _memory(raw.get("MemUsage"))
+    rx, _, tx = str(raw.get("NetIO") or "").partition("/")
+    values = {
+        "cpu_pct": _percent(raw.get("CPUPerc")),
+        "mem_bytes": mem_used,
+        "mem_limit_bytes": mem_limit,
+        "pids": _int_or_zero(str(raw.get("PIDs", "0")).split("/")[0]),
+        "net_rx_bytes": _bytes(rx),
+        "net_tx_bytes": _bytes(tx),
+    }
+    return {key: value for key, value in values.items() if value is not None}
 
 
 def _build_lock(tag: str) -> threading.Lock:
@@ -337,15 +390,7 @@ class DockerSandbox(Sandbox):
         if proc.returncode == 0 and proc.stdout.strip():
             try:
                 raw = json.loads(proc.stdout.strip().splitlines()[-1])
-                stats["cpu_pct"] = _percent(raw.get("CPUPerc"))
-                mem_used, mem_limit = _memory(raw.get("MemUsage"))
-                stats["mem_bytes"] = mem_used
-                stats["mem_limit_bytes"] = mem_limit
-                stats["pids"] = _int_or_zero(str(raw.get("PIDs", "0")).split("/")[0])
-                net = str(raw.get("NetIO", "")).split("/")
-                if len(net) == 2:
-                    stats["net_rx_bytes"] = _bytes(net[0])
-                    stats["net_tx_bytes"] = _bytes(net[1])
+                stats.update(_parse_stats(raw))
             except (ValueError, TypeError, json.JSONDecodeError):
                 pass
         inspect = _run(
