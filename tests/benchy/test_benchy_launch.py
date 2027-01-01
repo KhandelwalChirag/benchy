@@ -254,6 +254,8 @@ def _patch_doctor_probes(
     models: dict | None = None,
 ) -> None:
     monkeypatch.setattr(doctor, "docker_reachable", lambda: docker)
+    monkeypatch.setattr(doctor, "diagnose_docker", lambda: ("stopped", "start it"))
+    monkeypatch.setattr(doctor, "docker_sandbox_problem", lambda: None)
     port_free = port
     home_ok = home
     identity_match = identity
@@ -269,6 +271,7 @@ def _patch_doctor_probes(
 def _patch_non_port_doctor_probes(monkeypatch) -> None:
     """Stub every probe except the port and identity probes under test."""
     monkeypatch.setattr(doctor, "docker_reachable", lambda: True)
+    monkeypatch.setattr(doctor, "docker_sandbox_problem", lambda: None)
     monkeypatch.setattr(doctor, "home_writable", lambda path: True)
     monkeypatch.setattr(
         doctor, "model_setup", lambda settings: _passing_model_setup()
@@ -696,6 +699,7 @@ def test_doctor_reports_an_unwritable_home_instead_of_raising(
     blocked.write_text("not a directory", encoding="utf-8")
     home = blocked / "home"
     monkeypatch.setattr(doctor, "docker_reachable", lambda: True)
+    monkeypatch.setattr(doctor, "docker_sandbox_problem", lambda: None)
     monkeypatch.setattr(doctor, "port_available", lambda host, port: True)
     monkeypatch.setattr(doctor, "dashboard_identity", lambda host, port: False)
     monkeypatch.setattr(doctor, "model_setup", lambda settings: _passing_model_setup())
