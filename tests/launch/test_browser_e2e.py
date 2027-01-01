@@ -31,6 +31,9 @@ from typing import NoReturn
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import console_fixtures  # noqa: E402
+
 if os.environ.get("BENCHY_REQUIRE_BROWSER") != "1":
     pytest.importorskip(
         "playwright.sync_api",
@@ -265,13 +268,101 @@ def _advance(page, title: str) -> None:
     page.locator("[data-setup-next]").click()
 
 
-def test_workbench_uses_static_art_for_reduced_motion(live_server, page):
-    page.emulate_media(reduced_motion="reduce")
+def _open_fixture_run(live_server, page, name: str, tab: str = "") -> dict:
+    item = console_fixtures.scenarios()[name]
+    console_fixtures.install(page, [item])
+    run_id = item["run"]["run_id"]
+    page.goto(f"{live_server['base_url']}/#/runs/{run_id}{tab}", wait_until="domcontentloaded")
+    return item
+
+
+def test_overview_without_runs_offers_one_clear_action(live_server, page):
+    console_fixtures.install(page, [])
     page.goto(f"{live_server['base_url']}/#/", wait_until="domcontentloaded")
-    expect(page.get_by_role("heading", name="Benchmark workbench")).to_be_visible()
-    expect(page.locator(".workspace-art-static")).to_be_visible()
-    expect(page.get_by_role("button", name="Pause illustration")).to_have_count(0)
+    expect(page.get_by_role("heading", name="No runs yet")).to_be_visible()
+    expect(page.get_by_role("link", name="Choose a repository")).to_be_visible()
     expect(page.get_by_role("link", name="New evaluation")).to_be_visible()
+    expect(page.locator("[data-blade]")).to_have_count(0)
+    expect(page.locator("#app .btn-primary")).to_have_count(1)
+
+
+@pytest.mark.parametrize("name", ["mixed", "big", "live", "huge"])
+def test_rotor_draws_one_blade_per_trial_and_keeps_exclusions_unscored(live_server, page, name):
+    item = _open_fixture_run(live_server, page, name)
+    trials, totals = item["trials"], item["run"]["totals"]
+    blades = page.locator("[data-blade]")
+    expect(blades).to_have_count(len(trials))
+    expect(page.locator("[data-rotor-table] tbody tr")).to_have_count(len(trials))
+    outside = {t["trial_id"] for t in trials if t["excluded"]}
+    drawn_outside = set(page.locator("[data-blade].excluded, [data-blade].unstable").evaluate_all(
+        "nodes => nodes.map(node => node.dataset.blade)"
+    ))
+    assert drawn_outside == outside
+    rotor = page.locator("[data-rotor]")
+    expect(rotor).to_have_attribute("data-outside", str(len(outside)))
+    expect(rotor).to_have_attribute("data-scored-set", str(len(trials) - len(outside)))
+    expect(page.locator(".stage-score strong")).to_have_text(f"{totals['passed']}/{totals['scored']}")
+    expect(page.locator("[data-blade].fail")).to_have_count(totals["failed"])
+    expect(page.locator('[data-legend="fail"] b')).to_have_text(str(totals["failed"]))
+
+
+def test_rotor_never_shows_unknown_cost_as_zero(live_server, page):
+    _open_fixture_run(live_server, page, "big")
+    expect(page.locator(".run-snapshot")).to_contain_text("unknown")
+    expect(page.locator(".run-snapshot")).not_to_contain_text("$0.00")
+    label = page.locator("[data-blade]").first.get_attribute("aria-label")
+    assert "cost unknown" in label and "$0.00" not in label
+
+
+def test_rotor_is_operable_from_the_keyboard(live_server, page):
+    _open_fixture_run(live_server, page, "mixed")
+    blades = page.locator("[data-blade]")
+    expect(page.locator('[data-blade][tabindex="0"]')).to_have_count(1)
+    blades.first.focus()
+    expect(page.locator(".rotor-tip")).to_be_visible()
+    expect(page.locator(".rotor-tip")).to_contain_text("Duration")
+    page.keyboard.press("ArrowRight")
+    expect(blades.nth(1)).to_be_focused()
+    page.keyboard.press("End")
+    expect(blades.last).to_be_focused()
+    page.keyboard.press("Home")
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("dialog")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("dialog")).to_have_count(0)
+
+
+def test_rotor_holds_still_for_reduced_motion(live_server, page):
+    page.emulate_media(reduced_motion="reduce")
+    _open_fixture_run(live_server, page, "live")
+    expect(page.locator("[data-blade]")).to_have_count(24)
+    expect(page.locator("[data-rotor] .grow, [data-rotor] .ignite")).to_have_count(0)
+    moving = page.evaluate(
+        "() => document.getAnimations().filter(a => a.effect.getComputedTiming().duration > 1).length"
+    )
+    assert moving == 0
+
+
+def test_only_running_blades_loop(live_server, page):
+    _open_fixture_run(live_server, page, "live")
+    expect(page.locator("[data-blade]")).to_have_count(24)
+    looping = page.evaluate(
+        """() => document.getAnimations()
+             .filter(a => a.effect.getComputedTiming().iterations === Infinity)
+             .map(a => a.effect.target.closest('[data-blade]')?.classList.contains('running') || false)"""
+    )
+    assert looping and all(looping), looping
+
+
+@pytest.mark.parametrize("width", [375, 768, 1280, 1920])
+def test_run_pages_never_scroll_sideways(live_server, page, width):
+    page.set_viewport_size({"width": width, "height": 900})
+    item = _open_fixture_run(live_server, page, "mixed")
+    for tab in ("", "/trials", "/timeline"):
+        page.goto(f"{live_server['base_url']}/#/runs/{item['run']['run_id']}{tab}")
+        page.locator("#run-tab > *").first.wait_for(timeout=30_000)
+        over = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+        assert over <= 0, f"{tab or '/'} overflows by {over}px at {width}px"
 
 
 @pytest.mark.parametrize("change", ["provider", "base_url"])
