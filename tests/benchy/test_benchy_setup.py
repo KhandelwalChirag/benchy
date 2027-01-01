@@ -457,3 +457,58 @@ def test_setup_start_gate_failure_exposes_details(api_client, context, builtins,
     assert current["linked"]["harness_manifest_id"]
     assert current["harness"]["status"] in {"unsupported", "rejected"}
     assert current["gates"] is None or current["gates"]["verdict"] != "pass"
+
+
+def _unknown_price_body(builtins, **overrides):
+    bmv = builtins["terminal_bench"]
+    return _body(builtins, model_ref="mystery-model", scope="subset",
+                 task_ids=[bmv.task_ids[0]], **overrides)
+
+
+def test_setup_explicit_null_budget_is_token_only_through_the_run(
+    api_client, context, builtins
+):
+    created = api_client.post(
+        "/api/v1/setup/sessions", json=_unknown_price_body(builtins, max_usd=None)
+    )
+    assert created.status_code == 201, created.text
+    session = created.json()
+    assert session["budget"]["max_usd"] is None
+    session_url = f"/api/v1/setup/sessions/{session['session_id']}"
+
+    # An edit that does not mention the budget must not restore the default cap.
+    edited = api_client.patch(session_url, json={"trials_per_task": 1})
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["budget"]["max_usd"] is None
+
+    started = api_client.post(f"{session_url}:start", json={"reason": "token only"})
+    assert started.status_code == 202, started.text
+    context.worker.drain(timeout_s=90)
+    final = api_client.get(session_url).json()
+    assert final["status"] == "started", final
+    run = context.store.get_run(final["run_id"])
+    assert run.spec.budget.max_usd is None
+    assert run.plan.estimated_cost_usd is None
+    assert run.plan.cost_status == "UNKNOWN"
+
+
+def test_setup_absent_budget_keeps_the_default_cap(api_client, builtins):
+    body = _unknown_price_body(builtins)
+    del body["max_usd"]
+    created = api_client.post("/api/v1/setup/sessions", json=body)
+    assert created.status_code == 201, created.text
+    assert created.json()["budget"]["max_usd"] == 5.0
+
+
+def test_setup_usd_cap_with_unknown_price_is_refused(api_client, context, builtins):
+    created = api_client.post(
+        "/api/v1/setup/sessions", json=_unknown_price_body(builtins, max_usd=2.0)
+    )
+    assert created.status_code == 201, created.text
+    session_url = f"/api/v1/setup/sessions/{created.json()['session_id']}"
+    started = api_client.post(f"{session_url}:start", json={"reason": "capped"})
+    assert started.status_code == 202, started.text
+    context.worker.drain(timeout_s=90)
+    final = api_client.get(session_url).json()
+    assert final["status"] != "started", final
+    assert "set max_usd to null for token-only mode" in json.dumps(final["error"])

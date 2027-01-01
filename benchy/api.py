@@ -2288,10 +2288,15 @@ def create_app(
     def create_setup_session(body: SetupSessionIn, request: Request):
         pid = project_id_or_default(body.project_id)
 
-        def action():
-            return ctx.setup().create_session(body.model_dump(), project_id=pid)
+        payload = body.model_dump()
+        # Absent keeps the default USD cap; only an explicit null is token-only.
+        if "max_usd" not in body.model_fields_set:
+            del payload["max_usd"]
 
-        return idempotent(request, "setup-sessions", body.model_dump(), action, status_code=201)
+        def action():
+            return ctx.setup().create_session(payload, project_id=pid)
+
+        return idempotent(request, "setup-sessions", payload, action, status_code=201)
 
     @app.get(f"{API}/setup/sessions/{{session_id}}")
     def get_setup_session(session_id: str):
