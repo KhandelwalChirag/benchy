@@ -31,13 +31,14 @@ from typing import NoReturn
 
 import pytest
 
-playwright_api = pytest.importorskip(
-    "playwright.sync_api",
-    reason=(
-        "browser E2E needs Playwright: pip install -e '.[dev,e2e]' "
-        "&& playwright install chromium"
-    ),
-)
+if os.environ.get("BENCHY_REQUIRE_BROWSER") != "1":
+    pytest.importorskip(
+        "playwright.sync_api",
+        reason=(
+            "browser E2E needs Playwright: pip install -e '.[dev,e2e]' "
+            "&& playwright install chromium"
+        ),
+    )
 from playwright.sync_api import Error as PlaywrightError  # noqa: E402
 from playwright.sync_api import expect, sync_playwright  # noqa: E402
 
@@ -159,6 +160,8 @@ def _skip_if_browser_unavailable(exc: Exception) -> NoReturn:
     install hint. Any other exception is a real failure and must stay one.
     """
     if isinstance(exc, PlaywrightError) or _UNAVAILABLE_BROWSER.search(str(exc)):
+        if os.environ.get("BENCHY_REQUIRE_BROWSER") == "1":
+            pytest.fail(f"{INSTALL_HINT} (required browser could not start: {exc})")
         pytest.skip(f"{INSTALL_HINT} (browser could not start: {exc})")
     raise exc
 
@@ -221,7 +224,15 @@ def test_browser_fixture_skips_when_the_driver_cannot_start(monkeypatch):
     session errors.
     """
     monkeypatch.setattr(sys.modules[__name__], "sync_playwright", _DeadDriver)
+    monkeypatch.delenv("BENCHY_REQUIRE_BROWSER", raising=False)
     with pytest.raises(pytest.skip.Exception, match="playwright install"):
+        next(getattr(browser, "__wrapped__")())
+
+
+def test_required_browser_fails_when_the_driver_cannot_start(monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "sync_playwright", _DeadDriver)
+    monkeypatch.setenv("BENCHY_REQUIRE_BROWSER", "1")
+    with pytest.raises(pytest.fail.Exception, match="required browser could not start"):
         next(getattr(browser, "__wrapped__")())
 
 
@@ -252,6 +263,39 @@ def _advance(page, title: str) -> None:
     panel_title.wait_for(state="visible", timeout=SETUP_TIMEOUT_MS)
     expect(panel_title).to_have_text(title, timeout=20_000)
     page.locator("[data-setup-next]").click()
+
+
+def test_workbench_uses_static_art_for_reduced_motion(live_server, page):
+    page.emulate_media(reduced_motion="reduce")
+    page.goto(f"{live_server['base_url']}/#/", wait_until="domcontentloaded")
+    expect(page.get_by_role("heading", name="Benchmark workbench")).to_be_visible()
+    expect(page.locator(".workspace-art-static")).to_be_visible()
+    expect(page.get_by_role("button", name="Pause illustration")).to_have_count(0)
+    expect(page.get_by_role("link", name="New evaluation")).to_be_visible()
+
+
+@pytest.mark.parametrize("change", ["provider", "base_url"])
+def test_guided_connection_does_not_reuse_a_key_after_destination_change(live_server, page, change):
+    base = live_server["base_url"]
+    page.route("**/api/v1/setup/provider:test-connection", lambda route: route.abort())
+    page.goto(f"{base}/#/setup", wait_until="domcontentloaded")
+    page.locator("#setup-repo").fill("fixture://demo-harness")
+    _advance(page, "Repository")
+    _advance(page, "Benchmark and scope")
+    page.locator("#setup-provider").select_option("openai-compatible")
+    page.locator("#setup-model-input").fill("synthetic-model")
+    page.locator("#setup-base-url").fill("https://a.example.invalid/v1")
+    page.locator("#setup-api-key").fill("synthetic-test-key")
+    if change == "provider":
+        page.locator("#setup-provider").select_option("nvidia-nim")
+        page.locator("#setup-model-input").fill("synthetic-model")
+    else:
+        page.locator("#setup-base-url").fill("https://b.example.invalid/v1")
+    with page.expect_request("**/api/v1/setup/provider:test-connection") as request:
+        page.locator("[data-setup-test]").click()
+    payload = request.value.post_data_json
+    assert "api_key" not in payload and "api_key_env" not in payload
+    assert payload["provider"] == ("nvidia-nim" if change == "provider" else "openai-compatible")
 
 
 def test_guided_run_reaches_verified_evidence(live_server, page):
@@ -316,7 +360,13 @@ def test_guided_run_reaches_verified_evidence(live_server, page):
     # with unrelated copy.
     verified_badge = page.locator("[data-run-verified]")
     expect(verified_badge).to_be_visible(timeout=30_000)
-    expect(verified_badge).to_have_text("evidence verified")
+    expect(verified_badge).to_have_text("Verified")
+    expect(page.get_by_role("heading", name="Trial results")).to_be_visible()
+    assert page.locator(".run-diagnostics").get_attribute("open") is None
+    summary_tab = page.get_by_role("tab", name="Summary")
+    summary_tab.focus()
+    summary_tab.press("ArrowRight")
+    expect(page.get_by_role("tab", name="Trials")).to_have_attribute("aria-selected", "true")
     assert race["stripped"] >= 1, (
         f"race probe never saw a terminal run page without its bundle: {race}"
     )
@@ -327,8 +377,11 @@ def test_guided_run_reaches_verified_evidence(live_server, page):
     expect(page.locator("body")).to_contain_text("Bundle verified", timeout=30_000)
     artifacts = page.locator(".evidence-grid .artifact")
     expect(artifacts.first).to_be_visible(timeout=30_000)
+    expect(page.get_by_role("heading", name="Run files", exact=False)).to_be_visible()
     assert artifacts.count() >= 4
-    hashes = page.locator(".evidence-grid .artifact .sha").all_inner_texts()
+    artifacts.first.get_by_text("File details", exact=True).click()
+    expect(artifacts.first.locator(".sha")).to_be_visible()
+    hashes = page.locator(".evidence-grid .artifact .sha").all_text_contents()
     assert hashes and all(re.fullmatch(r"[0-9a-f]{64}", value.strip()) for value in hashes)
 
     # Report tab: the generated report is rendered from the persisted run.

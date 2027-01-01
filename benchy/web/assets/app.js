@@ -1,4 +1,4 @@
-/* Benchy web app — dependency-free SPA.
+/* Benchy web app.
  * Vanilla ES modules: hash router, REST client, SSE live stream, evidence viewer.
  * The API is the only backend; nothing here talks to Docker or a database.
  */
@@ -6,6 +6,7 @@
 const API = "/api/v1";
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+let stopStageArt = null;
 
 /* Async renders capture the route generation they started with. Any write
  * after an await goes through pageHost()/isCurrent() so a slow request cannot
@@ -23,6 +24,7 @@ const blankSetupForm = () => ({
   apiKey: "", apiKeyEnv: "", useEnvKey: false,
   assistantHarness: "builtin",
   trialsPerTask: 1, verificationRepeats: 2, maxUsd: 5, maxWallClockS: 3600,
+  maxPromptTokens: null, maxCompletionTokens: null,
   concurrency: null,
 });
 
@@ -133,7 +135,7 @@ const costStatusLabel = (status) => {
 const fmtBudget = (budget) => {
   if (!budget) return "";
   const usd = budget.max_usd == null ? "no USD cap" : `USD cap ${fmtMoney(budget.max_usd)}`;
-  const enforce = budget.usd_cap_enforceable === false ? " (not enforceable for unpriced calls)" : "";
+  const enforce = budget.max_usd != null && budget.usd_cap_enforceable === false ? " (unenforceable)" : "";
   const prompt = `${budget.prompt_tokens ?? 0}/${budget.max_prompt_tokens ?? "?"} prompt`;
   const completion = `${budget.completion_tokens ?? 0}/${budget.max_completion_tokens ?? "?"} completion`;
   return `${usd}${enforce} · ${prompt} · ${completion}`;
@@ -364,7 +366,12 @@ const NAV = [
 ];
 
 function setActiveNav(section) {
-  $$(".mainnav a[data-nav]").forEach((a) => a.classList.toggle("active", a.dataset.nav === section));
+  $$(".topbar a[data-nav]").forEach((link) => {
+    const active = link.dataset.nav === section;
+    link.classList.toggle("active", active);
+    if (active) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
   const more = $("#nav-more");
   if (more) {
     const inMenu = $$(".nav-menu a[data-nav]", more).some((a) => a.dataset.nav === section);
@@ -388,6 +395,8 @@ async function route() {
   const firstRoute = !state.routed;
   state.routed = true;
   const generation = ++state.generation;
+  stopStageArt?.();
+  stopStageArt = null;
   stopHandoffPoll();
   stopSetupPoll();
   stopRunClock();
@@ -543,120 +552,108 @@ function latestEventText(events, status = "") {
   return parts.join(" ");
 }
 
+function stageArtwork(tone, progress) {
+  return `<figure class="stage-figure">
+    <div class="workspace-art" data-art-status="${tone}" data-art-progress="${progress}">
+      <div class="workspace-art-static" aria-hidden="true"><i></i><i></i><i></i></div>
+      <button type="button" class="workspace-motion" aria-label="Pause illustration" data-hero-motion hidden>Pause</button>
+    </div>
+    <figcaption>Repository <span>→</span> Trials <span>→</span> Evidence</figcaption>
+  </figure>`;
+}
+
+function bindStageArtwork(app, previous, gen) {
+  const host = app.querySelector(".workspace-art");
+  if (!host) {
+    stopStageArt?.();
+    stopStageArt = null;
+    return;
+  }
+  if (previous) {
+    previous.dataset.artStatus = host.dataset.artStatus;
+    previous.dataset.artProgress = host.dataset.artProgress;
+    host.replaceWith(previous);
+    return;
+  }
+  import("./workspace-art.js?v=signal-lattice").then(({ mountWorkspaceArt }) => {
+    if (host.isConnected && isCurrent(gen)) stopStageArt = mountWorkspaceArt(host);
+  }).catch(() => {}); // The static illustration remains available.
+}
+
+function stageTone(run) {
+  if (run?.status === "FAILED" || run?.totals?.excluded > 0 || (run?.bundle && !run.bundle.verified)) return "alert";
+  if (run?.bundle?.verified) return "verified";
+  return RUN_ACTIVE.has(run?.status) ? "active" : "idle";
+}
+
+function stageScore(run) {
+  const counts = run.totals || {};
+  return `<div class="stage-score"><strong>${fmtNum(counts.passed ?? 0)}<span>/${fmtNum(counts.scored ?? 0)}</span></strong><div>${counts.scored ? "Scored trials passed" : "No scored trials yet"}</div></div>`;
+}
+
 async function renderHome() {
   const gen = state.generation;
-  const [stats, runsData, harnesses, benchmarks] = await Promise.all([
-    api("/stats"), api("/runs?limit=100"), api("/harnesses"), api("/benchmarks"),
+  const [runsData, health] = await Promise.all([
+    api("/runs?limit=20"), loadHealth(), loadSystemSnapshot(),
   ]);
-  const [health] = await Promise.all([loadHealth(), loadSystemSnapshot(), loadSetupOptions().catch(() => null)]);
   const app = pageHost(gen);
   if (!app) return;
   state.runs = runsData.items;
-  state.harnesses = harnesses.items;
-  state.benchmarks = benchmarks.items;
-  const activeRuns = runsData.items.filter((run) => RUN_ACTIVE.has(run.status));
-  const focus = activeRuns[0] || runsData.items[0] || null;
-  let focusEvents = [];
-  if (focus) {
-    try {
-      // The "now" line needs the newest events. `limit` alone pages forward
-      // from seq 0, so a run longer than the window would freeze the headline
-      // near its start; `tail=1` asks the API for the last N instead.
-      const events = await api(`/runs/${encodeURIComponent(focus.run_id)}/events?limit=40&tail=1`);
-      focusEvents = events.items || [];
-    } catch { /* the run panel still works without a timeline */ }
-  }
-  if (!pageHost(gen)) return;
-  const capacity = state.setup.options?.capacity;
-  const sysCap = state.system.capacity;
-  const rec = sysCap?.recommendation;
-  const apiCheck = systemCheck("api");
-  const workerCheck = systemCheck("worker");
-  const runtimeCheck = systemCheck("runtime");
-  const capacityCheck = systemCheck("capacity");
-  const apiTone = apiCheck ? checkTone(apiCheck.status) : (health ? "ok" : "bad");
-  const workerTone = workerCheck ? checkTone(workerCheck.status) : (health?.worker?.running ? "ok" : "warn");
-  const runtimeTone = runtimeCheck ? checkTone(runtimeCheck.status) : (health ? (health.isolated ? "ok" : "warn") : "bad");
-  const capacityTone = rec ? (rec.concurrency > 0 ? "ok" : "bad") : capacityCheck ? checkTone(capacityCheck.status) : (capacity?.docker_reachable ? "ok" : "warn");
-  const apiVersion = apiCheck?.data?.version || health?.version;
-  const apiValue = apiCheck ? (apiCheck.status === "pass" ? (apiVersion ? `v${apiVersion}` : "online") : apiCheck.status) : (health ? "online" : "offline");
-  const apiDetail = apiCheck?.detail || (health ? `${health.storage} storage · project ${health.project_id}` : (state.healthError || "not reachable"));
-  const workerValue = workerCheck ? (workerCheck.data?.running ? "running" : "stopped") : (health?.worker?.running ? "running" : "stopped");
-  const workerDetail = workerCheck?.detail || (health ? `${health.worker.executed ?? 0} trials executed · ${health.worker.node_id || "local"}` : "unknown");
-  const runtimeValue = runtimeCheck ? (runtimeCheck.data?.isolated ? "isolated" : runtimeCheck.data?.driver || runtimeCheck.status) : (health ? (health.isolated ? "isolated" : health.runtime) : "unknown");
-  const runtimeDetail = runtimeCheck?.detail || (health ? (health.isolated ? "Docker boundary" : "local process — not a security boundary") : "API offline");
-  const checkSlots = capacityCheck?.data?.available;
-  const capacitySlots = typeof checkSlots === "number" ? checkSlots : Number(checkSlots?.containers ?? capacityCheck?.data?.recommendation?.concurrency ?? 0);
-  const capacityValue = rec ? `${fmtNum(rec.concurrency)} suggested` : capacityCheck ? `${fmtNum(capacitySlots)} available` : capacity ? `${capacity.suggested_concurrency} suggested` : "unavailable";
-  const capacityDetail = rec ? `${fmtNum(sysCap.active?.trials || 0)} active trial(s) · capped by ${rec.capped_by || "unknown"} · worker ${fmtNum(sysCap.worker?.max_workers ?? "?")}` : capacityCheck?.detail || (capacity ? `${capacity.cpus} CPU · ${fmtNum(capacity.memory_mb)} MB · ${capacity.docker_reachable ? "Docker reachable" : "Docker unavailable"}` : "system capacity endpoint unavailable");
-  const latest = runsData.items[0];
-  const recent = runsData.items.filter((run) => !RUN_ACTIVE.has(run.status)).slice(0, 8);
-  const totalBenchmarkVersions = benchmarks.items.reduce((n, b) => n + b.versions.length, 0);
-  const frozen = harnesses.items.filter((h) => h.status === "frozen");
+
+  const active = state.runs.filter((run) => RUN_ACTIVE.has(run.status));
+  const recent = state.runs.filter((run) => !RUN_ACTIVE.has(run.status));
+  const featured = active[0] || recent[0];
+  const score = featured?.totals || {};
+  const workerRunning = Boolean(health?.worker?.running);
+  const runtime = health?.runtime || "Unavailable";
+  const slots = state.system.capacity?.recommendation?.concurrency;
+  const previousArt = app.querySelector(".workspace-art");
+  const systemOpen = app.querySelector(".workspace-system")?.open ?? !health;
+  const artworkProgress = score.trials ? Math.round(100 * ((score.scored || 0) + (score.excluded || 0)) / score.trials) : 0;
+
   app.innerHTML = `
-    <div class="page-head command-head">
-      <div>
-        <div class="eyebrow">Command center</div>
-        <h1>Evaluation control room</h1>
-        <div class="sub">Start a guided evaluation, watch the worker, and open the evidence. This page reads live API state only — nothing is simulated.</div>
+    <header class="stage-heading">
+      <h1 id="workspace-title">Benchmark workbench</h1>
+      ${featured ? `<div class="stage-subheading">${esc(featured.harness?.name || "Evaluation")}<span>·</span>${esc(active.length ? "In progress" : "Latest run")}</div>` : ""}
+    </header>
+    <section class="instrument-stage overview-stage" aria-labelledby="workspace-title">
+      <div class="stage-primary">
+        ${featured ? `${stageScore(featured)}<a class="btn btn-ghost stage-action" href="#/runs/${encodeURIComponent(featured.run_id)}">${active.length ? "Watch run" : "Inspect run"}</a>`
+          : `<p class="stage-empty-copy">Choose a repository, tasks, and a model. Benchy runs them locally and saves the evidence.</p><a class="btn btn-primary stage-action" href="#/setup">Choose repository</a>`}
       </div>
-      <div class="flex gap-8 wrap">
-        <a class="btn btn-primary" href="#/setup">Start evaluation →</a>
-        ${latest ? `<a class="btn" href="#/runs/${encodeURIComponent(latest.run_id)}">Open ${esc(short(latest.run_id, 18))}</a>` : ""}
-      </div>
-    </div>
-
-    <div class="status-strip">
-      ${statusCard("API", apiValue, apiDetail, apiTone)}
-      ${statusCard("Worker", workerValue, workerDetail, workerTone)}
-      ${statusCard("Runtime", runtimeValue, runtimeDetail, runtimeTone)}
-      ${statusCard("Capacity", capacityValue, capacityDetail, capacityTone)}
-    </div>
-
-    <div class="command-grid mt-20">
-      <div class="panel panel-body command-now">
-        <div class="flex between center wrap gap-8">
-          <div><div class="kicker">What is happening now</div><div class="card-title">${focus ? esc(focus.run_id) : "No run yet"}</div></div>
-          ${focus ? badge(focus.status) : '<span class="badge plain">idle</span>'}
+      ${stageArtwork(stageTone(featured), artworkProgress)}
+      <dl class="stage-facts" aria-label="Workspace status">
+        <div><dt>Worker</dt><dd>${workerRunning ? "Running" : "Stopped"}</dd></div>
+        <div><dt>Runtime</dt><dd class="stage-runtime">${esc(runtime)}${health?.isolated ? "<small>Isolated</small>" : ""}</dd></div>
+        ${featured ? `<div><dt>Excluded</dt><dd>${fmtNum(score.excluded ?? 0)}</dd></div>
+          <div><dt>Evidence</dt><dd>${featured.bundle?.verified ? "Verified" : featured.bundle ? "Check failed" : "Pending"}</dd></div>`
+          : `<div><dt>Suggested slots</dt><dd>${slots == null ? "—" : fmtNum(slots)}</dd></div><div><dt>Active runs</dt><dd>${fmtNum(active.length)}</dd></div>`}
+      </dl>
+    </section>
+    <div class="workspace-layout">
+      <section aria-labelledby="workspace-runs-title">
+        <div class="workspace-section-head">
+          <h2 id="workspace-runs-title">Recent runs</h2>
+          <div class="flex center wrap gap-12"><button class="btn btn-small btn-ghost" id="home-demo">Run fixture demo</button><a class="link small" href="#/runs">All runs</a></div>
         </div>
-        ${focus ? `
-          <div class="now-line mt-12"><span class="pulse ${RUN_ACTIVE.has(focus.status) ? "live" : ""}"></span>${esc(latestEventText(focusEvents, focus.status))}</div>
-          <div class="muted small mt-8">${esc(focus.harness?.name || "harness")} on ${esc(focus.benchmark ? `${focus.benchmark.benchmark_id.replace("bmk_", "")} @${focus.benchmark.version}` : "—")} · ${focus.totals?.passed ?? 0}/${focus.totals?.scored ?? 0} scored · ${fmtCost(focus.totals?.cost_usd, focus.totals?.cost_status, !(focus.totals?.unknown_price_calls))}</div>
-          <div class="flex gap-8 mt-12 wrap"><a class="btn btn-small btn-primary" href="#/runs/${encodeURIComponent(focus.run_id)}">${RUN_ACTIVE.has(focus.status) ? "Watch live run" : "Open run"}</a><a class="btn btn-small" href="#/runs">All runs</a></div>
+        ${state.runs.length ? `
+          <div class="panel flush workspace-run-list">
+            ${runListHeader()}
+            ${[...active, ...recent].slice(0, 8).map(runRow).join("")}
+          </div>
         ` : `
-          <div class="now-line mt-12"><span class="pulse"></span>Ready for the first evaluation. The wizard resolves the repo, runs onboarding gates, and starts a measured run.</div>
-          <div class="flex gap-8 mt-12 wrap"><a class="btn btn-small btn-primary" href="#/setup">Start evaluation</a><button class="btn btn-small" id="home-demo">Run the fixture demo</button></div>
+          <div class="workspace-empty"><strong>No runs yet</strong><p>Use the fixture demo to check your local setup.</p></div>
         `}
-      </div>
-      <div id="system-panel">${renderSystemPanel()}</div>
-    </div>
-
-    <div class="section-head"><div><h2>Active and recent runs</h2><div class="sub">${activeRuns.length ? `${activeRuns.length} active` : "No active run"} · ${fmtNum(stats.runs)} total runs · ${fmtNum(stats.trials)} trials · ${stats.excluded} exclusions disclosed</div></div><a class="link small" href="#/runs">All runs →</a></div>
-    ${runsData.items.length ? `<div class="panel flush"><div class="run-list">${[...activeRuns, ...recent].slice(0, 8).map(runRow).join("")}</div></div>` : `
-      <div class="empty"><div class="icon">◎</div><h3>No measurements yet</h3><p>A run needs a repository, a benchmark version, and a model. Start with the guided wizard or use the deterministic fixture.</p><div class="flex gap-8 wrap" style="justify-content:center"><a class="btn btn-primary" href="#/setup">Start evaluation</a><button class="btn" id="home-demo-empty">Run the fixture demo</button></div></div>`}
-
-    <div class="grid cols-4 mt-24">
-      ${quickLink("Frozen harnesses", `${frozen.length}`, "#/harnesses", "Execution contracts discovered by onboarding.")}
-      ${quickLink("Benchmark versions", `${totalBenchmarkVersions}`, "#/benchmarks", "Immutable versions with task health and verifier mode.")}
-      ${quickLink("Models & endpoints", `${state.models.length || (state.setup.options?.models?.length || 0)}`, "#/models", "Providers, pricing, and key presence.")}
-      ${quickLink("Evidence reports", `${fmtNum(stats.runs)}`, "#/runs", "Inspect, verify, or download a run report.")}
+      </section>
+      <details class="workspace-system" ${systemOpen ? "open" : ""}>
+        <summary>System health</summary>
+        <div id="system-panel">${renderSystemPanel()}</div>
+      </details>
     </div>
   `;
+  bindStageArtwork(app, previousArt, gen);
   $("#home-demo")?.addEventListener("click", runDemo);
-  $("#home-demo-empty")?.addEventListener("click", runDemo);
   bindSystemPanel();
-}
-
-function statusCard(label, value, detail, tone) {
-  return `<div class="status-card ${esc(tone || "")}">
-    <div class="flex between center gap-8"><span class="kicker">${esc(label)}</span><span class="status-dot ${esc(tone || "")}"></span></div>
-    <div class="status-value">${esc(value)}</div>
-    <div class="status-detail">${esc(detail)}</div>
-  </div>`;
-}
-
-function quickLink(title, value, href, detail) {
-  return `<a class="card card-hover quick-link" href="${href}"><div class="flex between center"><div class="kicker">${esc(title)}</div><span class="stat-value mono">${esc(value)}</span></div><div class="card-sub mt-8">${esc(detail)}</div></a>`;
 }
 
 function systemCheckRows(health) {
@@ -834,12 +831,15 @@ function runRow(run) {
   const harness = run.harness ? run.harness.name : "—";
   const known = !(run.totals?.unknown_price_calls ?? run.summary?.cost?.unknown_price_calls);
   return `<a class="run-row" href="#/runs/${encodeURIComponent(run.run_id)}">
-    <div class="id">${esc(run.run_id)}</div>
-    <div class="what"><div class="name">${esc(harness)} <span class="faint">on</span> ${esc(bench)}</div><div class="meta">${esc(run.spec.task_ids.join(", "))}</div></div>
-    <div class="score">${totals.passed ?? 0}<span class="den">/${totals.scored ?? 0}</span> scored <span class="faint">· ${totals.excluded ?? 0} excl</span></div>
-    <div class="score">${fmtCost(totals.cost_usd, totals.cost_status, known)}</div>
+    <div class="what"><div class="name">${esc(harness)}</div><div class="meta" title="${esc(bench)}">${esc(run.run_id)} · ${esc(bench)}</div></div>
+    <div class="score run-row-result">${totals.passed ?? 0}<span class="den">/${totals.scored ?? 0}</span> passed${totals.excluded ? ` · ${fmtNum(totals.excluded)} excluded` : ""}</div>
+    <div class="score run-row-cost">${fmtCost(totals.model_spend_usd ?? totals.cost_usd, totals.model_spend_status ?? totals.cost_status, known)}${run.models?.length && run.models.every((model) => model.provider === "benchy-fake") ? "<small>Simulated</small>" : ""}</div>
     <div class="right">${badge(run.status)}</div>
   </a>`;
+}
+
+function runListHeader() {
+  return `<div class="run-row run-list-labels" aria-hidden="true"><span>Harness</span><span>Score</span><span>Model spend</span><span class="right">Status</span></div>`;
 }
 
 async function runDemo() {
@@ -870,13 +870,13 @@ async function renderRuns() {
   state.runs = data.items;
   app.innerHTML = `
     <div class="page-head">
-      <div><div class="eyebrow">Measurements</div><h1>Runs</h1><div class="sub">Every run is a frozen spec, a trial matrix, and a portable bundle. Nothing is deleted; exclusions are shown, not hidden.</div></div>
-      <div class="flex gap-8"><a class="btn" href="#/compare">Compare runs</a><a class="btn" href="#/new-run">Advanced builder</a><a class="btn btn-primary" href="#/setup">Start evaluation</a></div>
+      <div><h1>Runs</h1></div>
+      <div class="flex gap-8 wrap"><a class="btn" href="#/compare">Compare runs</a><a class="btn" href="#/new-run">Advanced builder</a></div>
     </div>
     <div class="filters mb-16">
       ${["all", "running", "completed", "failed", "paused", "queued"].map((s) => `<button class="chip ${state.filter === s ? "active" : ""}" data-filter="${s}">${s === "all" ? "All" : s[0].toUpperCase() + s.slice(1)}</button>`).join("")}
     </div>
-    ${state.runs.length ? `<div class="panel flush"><div class="run-list">${state.runs.map(runRow).join("")}</div></div>` : `
+    ${state.runs.length ? `<div class="panel flush"><div class="run-list">${runListHeader()}${state.runs.map(runRow).join("")}</div></div>` : `
       <div class="empty"><div class="icon">◎</div><h3>No runs${status ? " with this status" : ""}</h3><p>Start from the guided wizard, or use the deterministic fixture demo to see recovery and evidence.</p><div class="flex gap-8 wrap" style="justify-content:center"><a class="btn btn-primary" href="#/setup">Start evaluation</a><button class="btn" id="demo-btn">Run fixture demo</button><a class="btn" href="#/new-run">Advanced builder</a></div></div>`}
   `;
   $$("[data-filter]").forEach((b) => b.addEventListener("click", () => { state.filter = b.dataset.filter; renderRuns(); }));
@@ -896,6 +896,10 @@ async function renderRun(runId, openTrialId = null) {
     loadSystemSnapshot().catch(() => state.system),
   ]);
   if (!pageHost(gen)) return;
+  if (state.run?.run_id !== runId) {
+    state.selectedTrial = null;
+    state.filter = "all";
+  }
   state.run = run; state.trials = trialsData.items; state.events = eventsData.items;
   state.finalizePolls = 0;
   state.lastSeq = eventsData.items.length ? eventsData.items[eventsData.items.length - 1].seq : 0;
@@ -999,95 +1003,104 @@ function runSystemObservations(run) {
 
 function renderRunShell(gen = state.generation) {
   const run = state.run;
-  if (!run || !isCurrent(gen)) return;
   const app = pageHost(gen);
-  if (!app) return;
+  if (!run || !app) return;
   const totals = run.totals || {};
-  const unknown = run.summary?.cost?.unknown_price_calls
-    ?? run.totals?.unknown_price_calls
-    ?? state.trials.reduce((n, t) => n + (t.verification?.gateway?.unknown_price_calls || 0), 0);
-  const costKnown = !unknown;
   const clock = runClockValues(run);
   const active = RUN_ACTIVE.has(run.status);
-  const issueSummary = runIssueSummary(run);
-  const systemObs = runSystemObservations(run);
-  const issueCount = issueSummary.issues.length + issueSummary.guardianMessages.filter((item) => item.level === "warn" || item.level === "critical").length;
-  const latest = latestEventText(state.events, run.status);
+  const ended = RUN_ENDED.has(run.status);
+  const latest = active ? latestEventText(state.events, run.status) : "";
+  const issues = runIssueSummary(run);
+  const system = runSystemObservations(run);
+  const costStatus = totals.model_spend_status ?? totals.cost_status;
+  const cost = fmtCost(totals.model_spend_usd ?? totals.cost_usd, costStatus, !totals.unknown_price_calls);
+  const simulated = run.models?.length && run.models.every((model) => model.provider === "benchy-fake");
+  const important = issues.issues.filter(([tone]) => tone !== "info");
+  const diagnosticOpen = app.querySelector(".run-diagnostics")?.open ?? false;
+  const currentTab = state.tab;
+  const showStage = currentTab === "overview";
+  const previousArt = app.querySelector(".workspace-art");
+  const tabs = [
+    ["overview", "Summary"], ["trials", "Trials"], ["evidence", "Evidence"],
+    ["report", "Report"], ["timeline", "Timeline"], ["terminal", "Terminal"],
+    ["checkpoints", "Checkpoints"], ["assistant", "Assistant"],
+  ];
   app.innerHTML = `
-    <div class="run-head">
-      <div>
-        <div class="eyebrow">Run command</div>
-        <div class="flex center gap-10 wrap"><h1 class="run-id">${esc(run.run_id)}</h1>${badge(run.status)}${run.bundle && run.bundle.verified ? '<span class="badge pass" data-run-verified>evidence verified</span>' : ""}</div>
-        <div class="run-meta">
-          <span><span class="kicker">harness</span> ${esc(run.harness?.name || "—")} <span class="faint">${short(run.harness?.content_hash, 10)}</span></span>
-          <span><span class="kicker">benchmark</span> ${(run.benchmarks && run.benchmarks.length > 1 ? run.benchmarks.map((b) => b.benchmark_id.replace("bmk_", "")).join(" + ") : (run.benchmark?.benchmark_id || "—"))} <span class="faint">${run.benchmarks && run.benchmarks.length > 1 ? `${run.benchmarks.length} versions` : "@" + esc(run.benchmark?.version || "")}</span></span>
-          <span><span class="kicker">models</span> ${(run.models || []).map((m) => esc(m.model_id)).join(", ")}</span>
-          <span><span class="kicker">runtime</span> ${esc(run.plan?.node_requirements?.runtime || "—")}</span>
-          <span><span class="kicker">started</span> ${dateTime(run.started_at || run.created_at)}</span>
-        </div>
-      </div>
+    <div class="run-toolbar">
+      <nav aria-label="Breadcrumb" class="run-breadcrumb"><a href="#/runs">All runs</a><span aria-hidden="true">/</span><button type="button" class="run-id" aria-label="Copy run ID">${esc(run.run_id)}</button></nav>
       <div class="run-actions">
         ${active ? `<button class="btn btn-small" data-run-act="pause">Pause</button>` : ""}
-        ${run.status === "PAUSED" ? `<button class="btn btn-small" data-run-act="resume">Resume</button>` : ""}
+        ${run.status === "PAUSED" ? `<button class="btn btn-small btn-primary" data-run-act="resume">Resume</button>` : ""}
         ${active ? `<button class="btn btn-small btn-danger" data-run-act="cancel">Cancel</button>` : ""}
-        ${run.status === "COMPLETED" || run.status === "FAILED" || run.status === "CANCELLED" ? `<button class="btn btn-small" data-run-act="verify">Verify evidence</button>` : ""}
-        <button class="btn btn-small" data-ask-assistant>Ask assistant</button>
-        <button class="btn btn-small" data-run-act="repair" title="Execute proposed/approved guardian repair actions">Repair</button>
-        <a class="btn btn-small" href="#/runs/${encodeURIComponent(run.run_id)}/report">Report</a>
+        ${!showStage && ended && run.bundle ? `<button class="btn btn-small" data-run-act="verify">Verify evidence</button>` : ""}
+        ${issues.guardianProposal ? `<button class="btn btn-small" data-run-act="repair">Review repair</button>` : ""}
       </div>
     </div>
+    <header class="stage-heading run-heading ${showStage ? "" : "detail-heading"}">
+      <h1 id="run-heading">${esc(run.harness?.name || "Evaluation run")}</h1>
+      <p class="stage-subheading">${esc(run.benchmark?.benchmark_id?.replace(/^bmk_/, "").replaceAll("_", " ") || "Benchmark")} <span aria-hidden="true">·</span> ${esc((run.models || []).map((model) => model.model_id).join(", ") || "Model pending")} <span aria-hidden="true">·</span> <span class="stage-state">${esc(run.status)}</span></p>
+    </header>
 
-    <div class="run-snapshot mt-16">
-      <div class="snapshot-status">
-        <div class="flex between center gap-8"><span class="kicker">Execution</span><span class="mono tiny">${esc(run.status)}</span></div>
-        <div class="snapshot-sentence">${esc(runStatusSentence(run))}</div>
-        <div class="snapshot-activity"><span class="pulse ${active ? "live" : ""}"></span>${esc(latest)}</div>
-        <div class="confidence mt-12"><span class="small">${clock.done}/${clock.total || "?"} terminal</span><div class="bar"><i style="width:${clock.pct}%"></i></div><span class="small mono">${clock.pct}%</span></div>
-      </div>
-      <div class="snapshot-metrics">
-        <div class="snapshot-metric"><span class="kicker">Score</span><strong class="mono">${totals.passed ?? 0}<span class="faint">/${totals.scored ?? 0}</span></strong><span class="snap-label">${totals.scored ? Math.round(100 * (totals.passed || 0) / totals.scored) : 0}% pass</span></div>
-        <div class="snapshot-metric"><span class="kicker">Excluded</span><strong class="mono">${totals.excluded ?? 0}</strong><span class="snap-label">reasons recorded</span></div>
-        <div class="snapshot-metric"><span class="kicker">Retries</span><strong class="mono">${issueSummary.retries}</strong><span class="snap-label">bounded + disclosed</span></div>
-        <div class="snapshot-metric"><span class="kicker">Spend</span><strong class="mono">${fmtCost(totals.cost_usd, totals.cost_status ?? (costKnown ? "KNOWN" : "UNKNOWN"), costKnown)}</strong><span class="snap-label">${unknown ? `${unknown} unknown-price calls` : (costStatusOf(totals.cost_status ?? run.summary?.cost?.cost_status) === "KNOWN_FREE" ? "known free (explicit $0.00)" : "all calls priced")}</span></div>
-        <div class="snapshot-metric"><span class="kicker">Elapsed</span><strong class="mono" id="run-elapsed-value">${fmtSpan(clock.elapsed)}</strong><span class="snap-label">${active ? "since start" : "total"}</span></div>
-        <div class="snapshot-metric"><span class="kicker">ETA</span><strong class="mono" id="run-eta-value">${clock.eta == null ? "—" : fmtSpan(clock.eta)}</strong><span class="snap-label">${clock.eta != null ? "estimate from progress" : ["COMPLETED", "FAILED", "CANCELLED"].includes(run.status) ? "run terminal" : run.status === "PAUSED" ? "paused" : "not enough data"}</span></div>
-      </div>
-      <div class="muted tiny mt-8">Budget: ${esc(fmtBudget(totals.budget || run.plan?.budget || {max_usd: run.spec?.budget?.max_usd, max_prompt_tokens: run.spec?.budget?.max_prompt_tokens, max_completion_tokens: run.spec?.budget?.max_completion_tokens, prompt_tokens: totals.prompt_tokens || 0, completion_tokens: totals.completion_tokens || 0, usd_cap_enforceable: costStatusOf(totals.cost_status, !(totals.unknown_price_calls)) !== "UNKNOWN"}))}</div>
+    <div class="tabs run-tabs" role="tablist" aria-label="Run views">
+      ${tabs.map(([id, label]) => `<button type="button" role="tab" id="run-tab-${id}" aria-controls="run-panel" aria-selected="${currentTab === id}" tabindex="${currentTab === id ? 0 : -1}" class="${currentTab === id ? "active" : ""}" data-tab="${id}">${label}</button>`).join("")}
     </div>
-
-    <div class="card run-issues mt-12">
-      <div class="flex between center wrap gap-8">
-        <div><div class="kicker">Guardian & issues</div><div class="card-title">${issueCount ? `${issueCount} item(s) need attention` : "No issues recorded"}</div></div>
-        <div class="flex gap-6 wrap">${badge(issueCount ? "review" : "clear")}<span class="badge plain">${fmtNum((totals.prompt_tokens || 0) + (totals.completion_tokens || 0))} tokens</span>${issueSummary.guardianProposal ? '<span class="badge notice">guardian proposal</span>' : ""}<button class="btn btn-small" data-ask-assistant>Ask assistant</button></div>
-      </div>
-      <div class="issue-list mt-8">
-        ${issueSummary.issues.length || issueSummary.guardianMessages.length
-          ? [...issueSummary.guardianMessages.slice(0, 3).map((item) => `<div class="issue-row ${esc(item.level)}"><span class="issue-dot"></span><span>${esc(item.text)}</span></div>`), ...issueSummary.issues.slice(0, 5).map(([tone, text]) => `<div class="issue-row ${esc(tone)}"><span class="issue-dot"></span><span>${esc(text)}</span></div>`)].join("")
-          : `<div class="muted small">No exclusions, retries, unstable verifiers, unknown prices, or Guardian signals are recorded for this run.</div>`}
-      </div>
-      <div class="run-system-obs mt-12">
-        <div class="flex between center wrap gap-8">
-          <div><div class="kicker">System observation</div><div class="card-title">${systemObs.available ? (systemObs.ok ? "Health pass" : "Health needs attention") : "System API unavailable"}</div></div>
-          <div class="flex gap-6 wrap">${systemObs.available ? badge(systemObs.status) : '<span class="badge plain">older server</span>'}<button type="button" class="btn btn-small" data-system-refresh>Refresh</button></div>
+    <section role="tabpanel" id="run-panel" aria-labelledby="run-tab-${esc(currentTab)}">
+      ${showStage ? `<section class="instrument-stage run-stage" aria-label="Run outcome">
+        <div class="stage-primary">
+          ${stageScore(run)}
+          ${ended && run.bundle ? `<button class="btn btn-ghost stage-action" data-run-act="verify">Verify evidence</button>` : `<div class="stage-action muted">${clock.done}/${clock.total || "?"} trials finished</div>`}
         </div>
-        ${systemObs.available ? `
-          <div class="muted tiny mt-6">${fmtNum(systemObs.summary.pass || 0)} pass · ${fmtNum(systemObs.summary.warn || 0)} warn · ${fmtNum(systemObs.summary.fail || 0)} fail · ${systemObs.issuesAvailable ? `${fmtNum(systemObs.counts.critical)} critical / ${fmtNum(systemObs.counts.warning)} warning / ${fmtNum(systemObs.counts.info)} info run-relevant issue(s)` : "issue feed unavailable"}</div>
-          ${systemObs.checks.length ? `<div class="system-checks mt-8">${systemObs.checks.map((row) => `<div class="system-check"><span class="status-dot ${checkTone(row.status)}"></span><span class="name">${esc(row.name)} <span class="muted">· ${esc(row.detail || row.status)}</span></span><span class="mono tiny">${esc(row.status)}</span></div>`).join("")}</div>` : ""}
-          ${systemObs.issuesAvailable ? (systemObs.issues.length ? `<div class="system-issues mt-8">${systemObs.issues.slice(0, 5).map(issueRow).join("")}</div>` : `<div class="muted small mt-8">The system API reports no run-relevant issues.</div>`) : `<div class="muted small mt-8">The issue feed is unavailable; health checks above are still live.</div>`}
-        ` : `<div class="muted small mt-8">This server does not expose system health/issues. Local Guardian and exclusion evidence above is authoritative.</div>`}
+        ${stageArtwork(stageTone(run), clock.pct)}
+        <dl class="stage-facts">
+          <div><dt>Evidence</dt><dd>${run.bundle?.verified ? '<span data-run-verified>Verified</span>' : run.bundle ? '<span class="unverified">Verification failed</span>' : "Pending"}</dd></div>
+          <div><dt>Excluded</dt><dd>${fmtNum(totals.excluded ?? 0)}${issues.unstable ? `<small>${fmtNum(issues.unstable)} unstable</small>` : ""}</dd></div>
+          <div><dt>Model spend</dt><dd>${esc(cost)}${simulated ? "<small>Simulated</small>" : ""}</dd></div>
+          <div><dt>Duration</dt><dd><span id="run-elapsed-value">${fmtSpan(clock.elapsed)}</span>${issues.retries ? `<small>${fmtNum(issues.retries)} ${issues.retries === 1 ? "retry" : "retries"}</small>` : ""}</dd></div>
+        </dl>
+      </section>
+      ${!ended ? `<div class="run-progress">
+        <div class="flex between gap-8 wrap"><span>${esc(runStatusSentence(run))}</span>${clock.eta == null ? "" : `<span class="muted">~<span id="run-eta-value">${fmtSpan(clock.eta)}</span> left</span>`}</div>
+        <div class="confidence mt-8"><div class="bar"><i style="width:${clock.pct}%"></i></div></div>
+        ${active && latest !== "No events recorded yet." ? `<div class="small muted mt-8">${esc(latest)}</div>` : ""}
+      </div>` : ""}` : ""}
+      ${budgetReservations(run.budget_ledger)}
+      ${run.bundle && !run.bundle.verified ? `<div class="notice danger mt-16" role="status"><div><strong>Evidence verification failed.</strong> ${esc((run.bundle.errors || []).join("; "))}</div></div>` : ""}
+      ${(run.plan?.warnings || []).length ? `<details class="run-warning mt-12"><summary>Plan warnings (${run.plan.warnings.length})</summary><ul>${run.plan.warnings.map((warning) => `<li>${esc(warning)}</li>`).join("")}</ul></details>` : ""}
+      <div id="run-tab"></div>
+    </section>
+
+    <details class="run-diagnostics" ${diagnosticOpen ? "open" : ""}>
+      <summary>Diagnostics <span class="muted">${important.length ? `${important.length} to review` : issues.retries ? "Recovery recorded" : ""}</span></summary>
+      <div class="run-diagnostic-body">
+        ${[...issues.issues.map(([level,text]) => ({level,text})), ...issues.guardianMessages]
+          .map(({level,text}) => `<div class="issue-row ${esc(level)}"><span class="issue-dot"></span><span>${esc(text)}</span></div>`).join("")}
+        ${system.available && !system.ok ? `<div class="system-checks">${system.checks.filter((row) => checkTone(row.status) !== "ok").map((row) => `<div class="system-check"><span class="status-dot ${checkTone(row.status)}"></span><span class="name">${esc(row.detail || row.name)}</span><span>${esc(row.status)}</span></div>`).join("")}</div>` : ""}
+        ${system.issues.map(issueRow).join("")}
+        <div class="flex gap-8 wrap"><button class="btn btn-small" data-ask-assistant>Ask assistant</button><button type="button" class="btn btn-small" data-system-refresh>Refresh checks</button></div>
       </div>
-    </div>
-
-    ${(run.plan?.warnings || []).length ? `<div class="notice warn mt-16"><div><strong>Plan warnings</strong> · ${run.plan.warnings.map(esc).join(" · ")}</div></div>` : ""}
-    ${run.bundle && !run.bundle.verified ? `<div class="notice danger mt-16"><div><strong>Evidence verification failed.</strong> ${esc((run.bundle.errors || []).join("; "))}</div></div>` : ""}
-
-    <div class="tabs" role="tablist">
-      ${[["overview", "Overview"], ["trials", "Trials"], ["timeline", "Timeline"], ["terminal", "Live terminal"], ["evidence", "Evidence"], ["checkpoints", "Checkpoints"], ["assistant", "Assistant"], ["report", "Report"]].map(([id, label]) => `<button role="tab" class="${state.tab === id ? "active" : ""}" data-tab="${id}">${label}</button>`).join("")}
-    </div>
-    <div id="run-tab"></div>
+    </details>
   `;
-  $$("[data-tab]").forEach((b) => b.addEventListener("click", () => { state.tab = b.dataset.tab; renderRunShell(); }));
-  $$("[data-run-act]").forEach((b) => b.addEventListener("click", () => runAction(b.dataset.runAct)));
+
+  const tabButtons = $$(".run-tabs [data-tab]", app);
+  const selectTab = (button) => {
+    state.tab = button.dataset.tab;
+    if (state.route === "run") history.replaceState(null, "", `#/runs/${encodeURIComponent(run.run_id)}/${state.tab}`);
+    renderRunShell();
+    $(`#run-tab-${state.tab}`, app)?.focus({ preventScroll: true });
+  };
+  tabButtons.forEach((button, index) => {
+    button.addEventListener("click", () => selectTab(button));
+    button.addEventListener("keydown", (event) => {
+      const last = tabButtons.length - 1;
+      const target = { ArrowLeft: index ? index - 1 : last, ArrowRight: index === last ? 0 : index + 1, Home: 0, End: last }[event.key];
+      if (target == null) return;
+      event.preventDefault();
+      selectTab(tabButtons[target]);
+    });
+  });
+  $$(".run-toolbar [data-run-act], .run-stage [data-run-act]", app).forEach((button) => button.addEventListener("click", () => runAction(button.dataset.runAct)));
+  $(".run-id", app)?.addEventListener("click", () => copy(run.run_id));
+  bindStageArtwork(app, previousArt, gen);
   bindAskAssistant();
   if (active) startRunClock();
   else stopRunClock();
@@ -1112,6 +1125,15 @@ function stopRunClock() {
   state.runClockTimer = null;
 }
 
+function budgetReservations(ledger) {
+  if (!ledger) return "";
+  const lines = [["In flight", ledger.in_flight], ["Missing usage", ledger.uncertain]]
+    .filter(([, group]) => group?.requests)
+    .map(([label, group]) => `<div><strong>${label}</strong> · ${fmtNum(group.requests)} requests · ${fmtNum(group.prompt_tokens + group.completion_tokens)} reserved tokens${group.usd == null ? " · price unknown" : ` · ${fmtMoney(group.usd)} reserved`}</div>`);
+  if (!lines.length && !ledger.blocked_reason) return "";
+  return `<div class="notice ${ledger.blocked_reason ? "warn" : "info"} mt-12"><div>${lines.join("")}${ledger.blocked_reason ? `<strong>${esc(ledger.blocked_reason)}</strong>` : ""}</div></div>`;
+}
+
 function renderRunTab() {
   const host = $("#run-tab");
   if (!host) return;
@@ -1127,72 +1149,80 @@ function renderRunTab() {
 }
 
 function viewOverview() {
-  return `<div class="split">
-    <div>
-      <div class="flex between center mb-8"><div><div class="kicker">Trial grid</div><div class="card-sub">One cell per (task, model, trial). Click to inspect.</div></div>
-        <div class="filters">${["all", "running", "pass", "fail", "excluded"].map((f) => `<button class="chip ${state.filter === f ? "active" : ""}" data-tfilter="${f}">${f}</button>`).join("")}</div>
-      </div>
-      <div class="panel panel-body">${trialGrid()}</div>
-      <div class="section-head" style="margin-top:24px"><div><h2>Event timeline</h2><div class="sub">State changes, model calls, verifier repeats, and recovery actions.</div></div><a class="link small" href="#" data-tab-jump="timeline">Open full →</a></div>
-      <div class="panel panel-body">${viewTimeline(80)}</div>
-    </div>
-    <div>
-      <div class="flex between center mb-8"><div><div class="kicker">Live terminal</div><div class="card-sub">${state.selectedTrial ? esc(state.selectedTrial) : "select a trial"}</div></div>
-        <div class="flex gap-6"><button class="btn btn-small" data-terminal-copy>Copy</button></div></div>
-      <div class="terminal">
-        <div class="thead"><span>agent · stdout</span><div class="term-toolbar"><button data-term-trial>change trial</button><button data-term-follow>follow</button></div></div>
-        <div class="tbody" id="term-body">${renderTerminalText()}</div>
-      </div>
-      <div class="card mt-16">
-        <div class="kicker">Recovery & automation</div>
-        ${(state.run.summary?.recovery?.actions || []).length ? (state.run.summary.recovery.actions.slice(-6).map((a) => `<div class="tl-row" style="grid-template-columns:1fr"><div class="m"><span class="a">${esc(a.type)}</span> · ${esc(a.reason)}</div></div>`).join("")) : `<div class="muted small mt-8">No interventions yet. Automatic retries appear here with a reason.</div>`}
-      </div>
-      <div class="card mt-16">
-        <div class="kicker">Frozen inputs</div>
-        <div class="muted small mt-8"><div class="flex between gap-8"><span>spec hash</span><span class="hash">${short(state.run.spec_hash, 24)}</span></div>
-        <div class="flex between gap-8 mt-4"><span>manifest</span><span class="hash">${short(state.run.harness?.content_hash, 24)}</span></div>
-        <div class="flex between gap-8 mt-4"><span>benchmark digest</span><span class="hash">${short(state.run.benchmark?.digest, 24)}</span></div>
-        <div class="flex between gap-8 mt-4"><span>verifier repeats</span><span class="mono">${state.run.spec.verification.repeats}×</span></div></div>
-      </div>
-    </div>
+  const run = state.run;
+  const tries = runIssueSummary(run).retries;
+  const recovery = run.summary?.recovery?.actions || run.recovery?.actions || [];
+  return `<div class="run-layout">
+    <section aria-labelledby="trial-results-title">
+      ${viewTrialsTable(true)}
+    </section>
+    <aside class="run-context" aria-label="Run context">
+      <section aria-labelledby="run-inputs-title">
+        <h2 id="run-inputs-title">Run inputs</h2>
+        <dl>
+          <div><dt>Benchmark version</dt><dd>${esc(run.benchmark?.version || "—")}</dd></div>
+          <div><dt>Verification repeats</dt><dd>${fmtNum(run.spec?.verification?.repeats ?? 0)}</dd></div>
+          <div><dt>Runtime</dt><dd>${esc(run.plan?.node_requirements?.runtime || "—")}</dd></div>
+          <div><dt>Started</dt><dd>${dateTime(run.started_at || run.created_at)}</dd></div>
+          <div><dt>Budget</dt><dd>${esc(fmtBudget(run.totals?.budget || run.spec?.budget))}</dd></div>
+        </dl>
+      </section>
+      ${tries ? `<section aria-labelledby="recovery-title">
+        <h2 id="recovery-title">Recovery</h2>
+        <p>${fmtNum(tries)} ${tries === 1 ? "trial retry" : "trial retries"} recorded.</p>
+        ${recovery.slice(-2).map((action) => `<p class="muted">${esc(action.reason || action.type)}</p>`).join("")}
+        <button class="btn btn-small btn-ghost" data-tab-jump="timeline">Open timeline</button>
+      </section>` : ""}
+    </aside>
   </div>`;
 }
 
-function trialGrid() {
-  const trials = state.filter === "all" ? state.trials : state.trials.filter((t) => {
-    if (state.filter === "excluded") return t.excluded;
-    if (state.filter === "pass") return t.verdict === "PASS" && !t.excluded;
-    if (state.filter === "fail") return t.verdict === "FAIL" && !t.excluded;
-    if (state.filter === "running") return ["RUNNING", "PROVISIONING", "VERIFYING", "COLLECTING", "READY"].includes(t.state);
-    return true;
-  });
-  if (!trials.length) return `<div class="empty" style="padding:28px"><h3>No trials in this filter</h3><p>The matrix is frozen when the run starts.</p></div>`;
-  return `<div class="trial-grid">${trials.map((t) => {
-    const cls = trialClass(t);
-    const p = t.excluded ? 100 : t.verdict || t.state === "VERDICT" ? 100 : ["RUNNING", "VERIFYING", "COLLECTING", "READY"].includes(t.state) ? 60 : ["PROVISIONING"].includes(t.state) ? 30 : 0;
-    const label = t.excluded ? "excluded" : (t.verdict || t.state);
-    return `<button class="trial-cell ${cls}" style="--p:${p}%" data-trial="${esc(t.trial_id)}" title="${esc(t.task_id)} · ${esc(t.model_id)} · ${esc(t.state)}">
-      <div class="tid">${esc(t.task_id)}</div>
-      <div class="tstate">${esc(label)}</div>
-      <div class="tbottom"><span>${esc(t.model_id)}</span><span>${t.attempts ? "×" + t.attempts : ""}</span></div>
-    </button>`;
-  }).join("")}</div>`;
-}
-
-function viewTrialsTable() {
-  if (!state.trials.length) return `<div class="empty"><h3>No trials</h3></div>`;
-  return `<div class="panel flush"><div class="table-wrap"><table>
-    <thead><tr><th>Trial</th><th>Task</th><th>Model</th><th>State</th><th>Verdict</th><th>Failure</th><th>Attempts</th><th>Confidence</th><th>Cost</th><th>Duration</th></tr></thead>
-    <tbody>${state.trials.map((t) => `<tr data-trial="${esc(t.trial_id)}" style="cursor:pointer">
-      <td class="mono tiny">${short(t.trial_id, 16)}</td><td><strong>${esc(t.task_id)}</strong></td><td class="mono tiny">${esc(t.model_id)}</td>
-      <td>${badge(t.state)}</td><td>${badge(t.excluded ? "excluded" : (t.verdict || "—"))}</td><td class="mono tiny">${esc(t.failure_class === "NONE" ? "—" : t.failure_class)}</td>
-      <td class="mono">${t.attempts}</td><td class="mono tiny">${esc(t.verification?.confidence || "—")}</td><td class="mono">${fmtCost(t.cost_usd, t.cost_status, t.verification?.gateway?.price_known !== false)}</td><td class="mono">${fmtDuration(t.duration_s)}</td>
-    </tr>`).join("")}</tbody></table></div></div>`;
+function viewTrialsTable(overview = false) {
+  const labels = [["all", "All"], ["running", "Running"], ["pass", "Passed"], ["fail", "Failed"], ["excluded", "Excluded"]];
+  const matches = {
+    all: () => true,
+    running: (trial) => ["RUNNING", "PROVISIONING", "VERIFYING", "COLLECTING", "READY"].includes(trial.state),
+    pass: (trial) => trial.verdict === "PASS" && !trial.excluded,
+    fail: (trial) => trial.verdict === "FAIL" && !trial.excluded,
+    excluded: (trial) => trial.excluded,
+  };
+  const selected = labels.some(([id]) => id === state.filter) ? state.filter : "all";
+  const trials = state.trials.filter(matches[selected]);
+  const visible = overview ? trials.slice(0, 8) : trials;
+  return `
+    <div class="run-section-head">
+      <h2 id="trial-results-title">Trial results</h2>
+      <div class="filters" aria-label="Filter trials">${labels.map(([id, label]) => `<button class="chip ${selected === id ? "active" : ""}" aria-pressed="${selected === id}" data-tfilter="${id}">${label}</button>`).join("")}</div>
+    </div>
+    ${visible.length ? `<div class="panel flush"><div class="table-wrap"><table class="trial-results">
+      <thead><tr><th>Task</th><th>Result</th><th>Verifier</th><th class="right trial-wide">Attempts</th><th class="right trial-wide">Time</th>${overview ? "" : '<th class="right trial-wide">Model cost</th>'}</tr></thead>
+      <tbody>${visible.map((trial) => {
+        const verdict = trial.excluded ? "Excluded" : (trial.verdict || trial.state);
+        const failure = trial.failure_class !== "NONE" ? trial.failure_class : "";
+        return `<tr>
+          <td><button type="button" class="table-open" data-trial="${esc(trial.trial_id)}">${esc(trial.task_id)}</button><small>${esc(trial.model_id)}</small><small class="trial-compact">${fmtNum(trial.attempts)} ${trial.attempts === 1 ? "attempt" : "attempts"}${trial.duration_s ? ` · ${fmtDuration(trial.duration_s)}` : ""}${overview ? "" : ` · ${fmtCost(trial.cost_usd, trial.cost_status, trial.verification?.gateway?.price_known !== false)}`}</small></td>
+          <td>${badge(verdict)}${failure ? `<small>${esc(failure.replaceAll("_", " ").toLowerCase())}</small>` : ""}</td>
+          <td class="nowrap">${esc(trial.verification?.confidence || "—")}</td>
+          <td class="right mono trial-wide">${fmtNum(trial.attempts)}</td>
+          <td class="right mono nowrap trial-wide">${fmtDuration(trial.duration_s)}</td>
+          ${overview ? "" : `<td class="right mono nowrap trial-wide">${fmtCost(trial.cost_usd, trial.cost_status, trial.verification?.gateway?.price_known !== false)}</td>`}
+        </tr>`;
+      }).join("")}</tbody>
+    </table></div></div>` : '<div class="workspace-empty"><strong>No matching trials</strong></div>'}
+    ${visible.length < trials.length ? `<button class="btn btn-small btn-ghost mt-12" data-tab-jump="trials">View all ${fmtNum(trials.length)} trials</button>` : ""}
+  `;
 }
 
 function viewTimeline(limit = 200) {
-  const events = state.events.slice(-limit).reverse();
+  const events = state.events.filter((event) => event.kind !== "sandbox.log").slice(-limit).reverse();
   if (!events.length) return `<div class="muted small">No events yet.</div>`;
+  const taskNames = new Map(state.trials.map((trial) => [trial.trial_id, trial.task_id]));
+  const labels = {
+    "trial.state": "Trial state changed", "trial.result": "Trial result",
+    "gateway.call": "Model request", "verifier.repeat": "Verification repeat",
+    "verifier.unstable": "Verifier disagreement", "sandbox.oom": "Sandbox ran out of memory",
+    "budget.killed": "Budget exhausted", "run.finished": "Run finished",
+  };
   return `<div class="timeline">${events.map((e) => {
     const d = e.data || {};
     let msg = "";
@@ -1202,13 +1232,14 @@ function viewTimeline(limit = 200) {
     else if (e.kind === "gateway.call") msg = `model call · ${esc(d.model || "")} · ${d.prompt_tokens || 0}+${d.completion_tokens || 0} tok · ${fmtCost(d.cost_usd, d.cost_status, d.price_known !== false)} · HTTP ${d.status || 200}`;
     else if (e.kind === "verifier.repeat") { msg = `verifier ${d.repeat}: ${esc(d.verdict)} · ${fmtDuration(d.duration_s)}`; cls = d.verdict === "PASS" ? "s" : "e"; }
     else if (e.kind === "verifier.unstable") { msg = `VERIFIER_UNSTABLE · ${esc(d.confidence || "")} · trial excluded, not a model loss`; cls = "e"; }
-    else if (e.kind === "sandbox.log") return "";
     else if (e.kind.startsWith("action.")) { msg = `<span class="a">${esc((d.type || ""))}</span> · ${esc(d.reason || "")}`; cls = "a"; }
     else if (e.kind === "sandbox.oom") { msg = `OOM detected · ${esc(d.reason || "")}`; cls = "e"; }
     else if (e.kind === "budget.killed") { msg = `budget killed · ${esc(d.reason || "")}`; cls = "e"; }
     else if (e.kind === "run.finished") { msg = `run finished · ${esc(d.status)}`; cls = "s"; }
-    else msg = esc(Object.keys(d).length ? JSON.stringify(d).slice(0, 240) : "");
-    return `<div class="tl-row"><div class="t">${clock(e.ts)}</div><div class="m">${e.trial_id ? `<span class="dim">${short(e.trial_id, 10)}</span> ` : ""}<span class="k">${esc(e.kind)}</span> · <span class="${cls}">${msg}</span></div></div>`;
+    else if (d.reason || d.message) msg = esc(String(d.reason || d.message).slice(0, 220));
+    const label = labels[e.kind] || e.kind.replaceAll(/[._]/g, " ");
+    const task = taskNames.get(e.trial_id);
+    return `<div class="tl-row"><div class="t">${clock(e.ts)}</div><div class="m"><strong>${esc(label)}</strong>${task ? ` <span class="muted">· ${esc(task)}</span>` : ""}${msg ? `<div class="${cls}">${msg}</div>` : ""}${Object.keys(d).length ? `<details><summary>Event data</summary><pre class="codeblock">${esc(JSON.stringify(d, null, 2))}</pre></details>` : ""}</div></div>`;
   }).join("")}</div>`;
 }
 
@@ -1234,19 +1265,50 @@ function viewTerminalLarge() {
 }
 
 function viewEvidence() {
-  const bundle = state.run?.bundle;
-  return `<div class="flex between center mb-16 wrap gap-12">
-    <div><div class="kicker">Evidence bundle</div><div class="card-sub">${bundle ? esc(bundle.path) : "Not exported yet — the run must finish."}</div></div>
-    <div class="flex gap-8">${bundle ? `<button class="btn btn-small" data-run-act="verify">Verify bundle</button><button class="btn btn-small" data-copy="${esc(`benchy verify ${bundle.path}`)}">Copy verify command</button>` : ""}</div>
-  </div>
-  ${bundle ? `<div class="notice ${bundle.verified ? "ok" : "danger"} mb-16"><div>${bundle.verified ? "Bundle verified: manifest digest and every artifact hash recomputed." : "Bundle verification failed: " + esc((bundle.errors || []).join("; "))}<div class="hash mt-4">${esc(bundle.digest || "")}</div></div></div>` : ""}
-  <div class="kicker mb-8">${state.artifacts.length} content-addressed artifacts</div>
-  ${state.artifacts.length ? `<div class="evidence-grid">${state.artifacts.map((a) => `<div class="artifact">
-    <div class="name" title="${esc(a.name)}">${esc(a.name)}</div>
-    <div class="meta"><span>${esc(a.kind)}</span><span>${fmtBytes(a.size)}</span></div>
-    <div class="sha">${esc(a.sha256)}</div>
-    <div class="flex gap-6 mt-8"><a class="btn btn-small" href="${API}/runs/${encodeURIComponent(state.run.run_id)}/evidence/${esc(a.sha256)}" target="_blank" rel="noreferrer">Open</a><button class="btn btn-small" data-copy="${esc(a.sha256)}">Copy hash</button></div>
-  </div>`).join("")}</div>` : `<div class="empty"><h3>No artifacts yet</h3><p>Artifacts are written as trials progress.</p></div>`}`;
+  const run = state.run;
+  const bundle = run?.bundle;
+  const taskNames = new Map(state.trials.map((trial) => [trial.trial_id, trial.task_id]));
+  const groups = new Map();
+  for (const artifact of state.artifacts) {
+    const parts = artifact.name.split("/");
+    const trialId = parts[0] === "trial" ? parts[1] : "";
+    if (!groups.has(trialId)) groups.set(trialId, []);
+    groups.get(trialId).push(artifact);
+  }
+  return `
+    <div class="run-section-head">
+      <h2>Evidence bundle</h2>
+    </div>
+    ${bundle ? `<div class="evidence-proof ${bundle.verified ? "verified" : "unverified"}">
+      <div><strong>${bundle.verified ? "Bundle verified" : "Verification failed"}</strong>
+      <div class="muted">${bundle.verified ? "Manifest and artifact hashes match." : esc((bundle.errors || []).join("; "))}</div></div>
+      <details><summary>Manifest details</summary><dl><dt>Digest</dt><dd class="hash">${esc(bundle.digest || "")}</dd><dt>Local path</dt><dd class="mono">${esc(bundle.path)}</dd></dl><button class="btn btn-small" data-copy="${esc(`benchy verify ${bundle.path}`)}">Copy verify command</button></details>
+    </div>` : '<p class="muted">The bundle is exported when the run finishes.</p>'}
+    ${upstreamSuiteEvidence(run)}
+    <div class="run-section-head evidence-list-head"><h2>Artifacts</h2><span class="muted">${fmtNum(state.artifacts.length)} files</span></div>
+    ${state.artifacts.length ? `<div class="evidence-grid evidence-list">${[...groups].map(([trialId, artifacts]) => `
+      <h3 class="artifact-group">${esc(trialId ? (taskNames.get(trialId) || trialId) : "Run files")} <span>${fmtNum(artifacts.length)} files</span></h3>
+      ${artifacts.map((artifact) => `
+      <div class="artifact">
+        <div class="artifact-title"><a class="table-open" href="${API}/runs/${encodeURIComponent(run.run_id)}/evidence/${encodeURIComponent(artifact.sha256)}" target="_blank" rel="noreferrer">${esc(artifact.name.split("/").at(-1))}</a><small>${esc(artifact.kind.replaceAll("-", " "))}${artifact.name.match(/\/attempt-(\d+)\//) ? ` · attempt ${artifact.name.match(/\/attempt-(\d+)\//)[1]}` : ""}</small></div>
+        <span class="artifact-size mono">${fmtBytes(artifact.size)}</span>
+        <details><summary>File details</summary><div class="artifact-path mono">${esc(artifact.name)}</div><div class="sha">${esc(artifact.sha256)}</div><button class="btn btn-small" data-copy="${esc(artifact.sha256)}">Copy hash</button></details>
+      </div>`).join("")}`).join("")}</div>` : '<div class="workspace-empty"><strong>No artifacts yet</strong></div>'}`;
+}
+
+function upstreamSuiteEvidence(run) {
+  const suites = run?.summary?.upstream_suites || [];
+  if (!suites.some((suite) => suite.excluded_tasks)) return "";
+  return `<section class="mb-24" aria-label="Upstream suite exclusions">
+    <h2 class="card-title">Upstream suite exclusions</h2>
+    <p class="muted small">Declared by the imported suite. These tasks were outside the trial matrix.</p>
+    ${suites.filter((suite) => suite.excluded_tasks).map((suite) => `
+      <details class="card mb-8"><summary><span class="mono">${esc(suite.benchmark_version_id)}</span> · ${fmtNum(suite.excluded_tasks)} of ${fmtNum(suite.total_declared_tasks)} tasks excluded</summary>
+        <div class="table-wrap mt-8"><table><thead><tr><th>Task</th><th>Class</th><th>Reason</th><th>Evidence</th></tr></thead><tbody>
+        ${suite.exclusions.map((entry) => `<tr><td>${esc(entry.task_id)}</td><td class="mono">${esc(entry.class)}</td><td>${esc(entry.reason)}</td><td><a class="link" href="${API}/runs/${encodeURIComponent(run.run_id)}/evidence/${encodeURIComponent(entry.evidence.sha256)}" target="_blank" rel="noreferrer">Open</a></td></tr>`).join("")}
+        </tbody></table></div>
+      </details>`).join("")}
+  </section>`;
 }
 
 function viewCheckpoints() {
@@ -1350,6 +1412,7 @@ async function downloadReport(format, runId = state.run?.run_id) {
 }
 
 function bindRunTab() {
+  $$("#run-tab [data-run-act]").forEach((button) => button.addEventListener("click", () => runAction(button.dataset.runAct)));
   $$("[data-trial]").forEach((el) => el.addEventListener("click", () => openTrialDrawer(state.run.run_id, el.dataset.trial)));
   $$("[data-tfilter]").forEach((b) => b.addEventListener("click", () => { state.filter = b.dataset.tfilter; renderRunTab(); }));
   $$("[data-term-pick]").forEach((b) => b.addEventListener("click", () => { state.selectedTrial = b.dataset.termPick; state.liveLog = buildLogText(state.run.run_id, state.selectedTrial); renderRunTab(); }));
@@ -1357,7 +1420,7 @@ function bindRunTab() {
   $$("[data-term-trial]").forEach((b) => b.addEventListener("click", pickTrial));
   $$("[data-tab-jump]").forEach((b) => b.addEventListener("click", (e) => { e.preventDefault(); state.tab = b.dataset.tabJump; renderRunShell(); }));
   $$("[data-terminal-copy]").forEach((b) => b.addEventListener("click", () => copy(state.liveLog || "")));
-  $$("[data-copy]").forEach((b) => b.addEventListener("click", () => copy(b.dataset.copy)));
+  $$("#run-tab [data-copy]").forEach((b) => b.addEventListener("click", () => copy(b.dataset.copy)));
   if (state.tab === "overview") {
     const body = $("#term-body");
     if (body) body.scrollTop = body.scrollHeight;
@@ -2046,7 +2109,7 @@ function renderOnboard(gen = state.generation) {
   if (!app) return;
   const step = w.harness ? (w.harness.status === "frozen" ? 4 : 3) : w.source ? 2 : 1;
   app.innerHTML = `
-    <div class="page-head"><div><div class="eyebrow">Hands-off onboarding</div><h1>Connect a harness</h1><div class="sub">Benchy clones the exact commit, inventories the repo, proposes a headless manifest, and runs nine deterministic gates. The agent never writes the repo, tests, or verifier.</div></div><div class="flex gap-8"><a class="btn" href="#/harnesses">All harnesses</a></div></div>
+    <div class="page-head"><div><h1>Connect a harness</h1><p class="sub">Check a repository and freeze its run configuration.</p></div><div class="flex gap-8"><a class="btn" href="#/harnesses">All harnesses</a></div></div>
     <div class="stepper">${[["1", "Connect"], ["2", "Review"], ["3", "Gates"], ["4", "Freeze"]].map(([n, label], i) => `<div class="step ${step === i + 1 ? "active" : step > i + 1 ? "done" : ""}"><span class="n">${step > i + 1 ? "✓" : n}</span>${label}</div>`).join("")}</div>
     <div id="wizard-host">${wizardView(step)}</div>
   `;
@@ -2257,8 +2320,7 @@ function ensureSetupDefaults() {
       form.modelMode = "custom";
     }
   }
-  if (!form.baseUrl) form.baseUrl = provider?.base_url || "";
-  if (!form.apiKeyEnv) form.apiKeyEnv = provider?.api_key_env || "";
+  if (!form.baseUrl) form.baseUrl = selectedSetupModel()?.base_url || provider?.base_url || "";
   if (!form.benchmarkIds.length && (opts.benchmark_versions || []).length) {
     const versions = opts.benchmark_versions || [];
     // Prefer a healthy Terminal-Bench-style suite for the default fixture/demo
@@ -2294,6 +2356,8 @@ function setupFormFromSession(session) {
   form.verificationRepeats = Number(session?.verification_repeats || 2);
   form.maxUsd = budget.max_usd ?? null;
   form.maxWallClockS = budget.max_wall_clock_s ?? null;
+  form.maxPromptTokens = budget.max_prompt_tokens ?? null;
+  form.maxCompletionTokens = budget.max_completion_tokens ?? null;
   return form;
 }
 
@@ -2341,6 +2405,33 @@ function selectedSetupModel() {
   return models.find((m) => m.ref === state.setup.form.modelRef) || null;
 }
 
+function setupUrlIdentity(value) {
+  try {
+    const url = new URL((value || "").trim());
+    return url.protocol + "//" + url.host + url.pathname.replace(/\/+$/, "");
+  } catch {
+    return (value || "").trim().replace(/\/+$/, "");
+  }
+}
+
+function setupMatchesSelectedEndpoint() {
+  const f = state.setup.form;
+  const model = selectedSetupModel();
+  return !!model?.endpoint_id && model.provider === f.provider
+    && setupUrlIdentity(f.baseUrl || setupProvider()?.base_url) === setupUrlIdentity(model.base_url);
+}
+
+function clearSetupCredentials() {
+  const f = state.setup.form;
+  f.apiKey = "";
+  f.apiKeyEnv = "";
+  f.useEnvKey = false;
+  for (const id of ["#setup-api-key", "#setup-api-key-env"]) {
+    if ($(id)) $(id).value = "";
+  }
+  if ($("#setup-use-env")) $("#setup-use-env").checked = false;
+}
+
 function setupConcurrencyPreview() {
   const form = state.setup.form;
   const capacity = state.setup.options?.capacity || {};
@@ -2371,6 +2462,7 @@ function setupNeedsOverrides() {
   return form.modelMode === "custom"
     || !model
     || model.provider !== form.provider
+    || !setupMatchesSelectedEndpoint()
     || !!form.apiKey
     || (form.useEnvKey && !!form.apiKeyEnv);
 }
@@ -2403,7 +2495,7 @@ function setupConnectionPayload() {
     model_id: model?.model_id || f.modelRef,
     timeout_s: 10,
   };
-  if (model?.endpoint_id && f.modelMode === "configured") body.endpoint_id = model.endpoint_id;
+  if (setupMatchesSelectedEndpoint() && f.modelMode === "configured") body.endpoint_id = model.endpoint_id;
   if (!body.endpoint_id) body.base_url = f.baseUrl || provider?.base_url || "";
   if (f.useEnvKey) body.api_key_env = f.apiKeyEnv;
   else if (f.apiKey) body.api_key = f.apiKey;
@@ -2500,7 +2592,7 @@ async function renderSetup(sessionId = "") {
   const step = s.step;
   app.innerHTML = `
     <div class="page-head setup-page-head">
-      <div><div class="eyebrow">Guided evaluation</div><h1>${editing ? "Edit saved setup" : "Start an evaluation"}</h1><div class="sub">${editing ? "The same saved session is updated in place, revalidated, and audited. Its session id does not change." : "Repository → benchmark → model → assistant → review. Benchy resolves the exact commit, runs deterministic onboarding gates, freezes the harness, and starts a measured run."}</div></div>
+      <div><h1>${editing ? "Edit evaluation" : "New evaluation"}</h1></div>
       <div class="flex gap-8 wrap"><a class="btn" href="#/runs">Runs</a><a class="btn btn-ghost" href="#/onboard">Manual onboarding</a></div>
     </div>
     <div class="stepper setup-stepper" aria-label="Setup steps">
@@ -2562,8 +2654,8 @@ function setupAside() {
     </div>
     <hr class="sep" />
     <div class="kicker">This machine</div>
-    <div class="muted small mt-8">${capacity ? `${esc(capacity.runtime)}${capacity.isolated ? " · isolated" : " · local process"}<br/><strong class="mono">${fmtNum(concurrency.value)}</strong> concurrent trial(s) · ${esc(concurrency.source)}<br/>${capacity.docker_reachable ? "Docker daemon reachable" : "Docker unavailable"}<br/><span class="tiny">${esc(concurrency.reason)}</span>` : "Capacity is read from /setup/options when available."}</div>
-    <div class="notice info mt-12"><div><strong>No fake data.</strong> The review uses the selected API records. Keys are write-only and only key presence is ever returned.</div></div>
+    <div class="muted small mt-8">${capacity ? `${esc(capacity.runtime)}${capacity.isolated ? " · isolated" : " · local process"}<br/>${capacity.docker_reachable ? "Docker reachable" : "Docker unavailable"}` : "Capacity unavailable"}</div>
+    ${capacity && concurrency.reason ? `<details class="small mt-8"><summary>How concurrency was chosen</summary><p class="muted">${esc(concurrency.reason)}</p></details>` : ""}
   </div>`;
 }
 
@@ -2595,7 +2687,7 @@ function setupRepoView() {
       <select id="setup-family">${[["terminal-bench", "Terminal-Bench"], ["swe-bench", "SWE-bench"], ["custom", "Custom suite"]].map(([value, label]) => `<option value="${value}" ${f.benchmarkFamily === value ? "selected" : ""}>${label}</option>`).join("")}</select>
       <div class="hint">A hint for the onboarding agent; deterministic gates decide what can run.</div>
     </div>
-    <div class="notice info">HTTPS and local paths are supported. <code class="code">http://</code> and <code class="code">git@</code> URLs are rejected by the API. Private repositories need a token-backed mirror in v2.</div>
+    <div class="notice info">Use an HTTPS URL or a local Git checkout. For a private repository, configure the host Git credential helper before starting. Keep credentials out of the URL.</div>
     ${setupActions(false)}
   </div>`;
 }
@@ -2725,20 +2817,20 @@ function setupReviewView() {
     <div class="form-row-3 mt-16">
       <div class="field"><label for="setup-trials">Trials per task</label><input id="setup-trials" type="number" min="1" max="50" value="${Number(f.trialsPerTask || 1)}" /></div>
       <div class="field"><label for="setup-repeats">Verifier repeats</label><input id="setup-repeats" type="number" min="1" max="10" value="${Number(f.verificationRepeats || 2)}" /></div>
-      <div class="field"><label for="setup-max-usd">Budget (USD)</label><input id="setup-max-usd" type="number" min="0" step="0.5" value="${f.maxUsd ?? ""}" /></div>
+      <div class="field"><label for="setup-max-usd">Benchmark model budget (USD)</label><input id="setup-max-usd" type="number" min="0" step="any" value="${f.maxUsd ?? ""}" aria-describedby="setup-budget-hint" /><div class="hint" id="setup-budget-hint">Leave blank for token limits only. Enter 0 with a known-free model and built-in setup.</div></div>
+      <div class="field"><label for="setup-max-prompt">Prompt token cap</label><input id="setup-max-prompt" type="number" min="1" value="${Number(f.maxPromptTokens) || ""}" placeholder="Use default" /></div>
+      <div class="field"><label for="setup-max-completion">Completion token cap</label><input id="setup-max-completion" type="number" min="1" value="${Number(f.maxCompletionTokens) || ""}" placeholder="Use default" /></div>
     </div>
     <div class="form-row">
       <div class="field"><label for="setup-wall-clock">Max wall clock (seconds)</label><input id="setup-wall-clock" type="number" min="1" max="604800" value="${Number(f.maxWallClockS || 3600)}" /></div>
       <div class="field"><span class="kicker">Estimated trials</span><div class="estimate-box"><strong class="mono">${est.trials}</strong><span class="muted small">${est.tasks} task rows × ${Number(f.trialsPerTask || 1)} trial(s) × 1 model</span></div></div>
     </div>
     <div class="form-row mt-16">
-      <div class="field"><label for="setup-concurrency">Max concurrency</label><input id="setup-concurrency" type="number" min="1" max="64" placeholder="recommended (${fmtNum(concurrency.recommended || concurrency.value)})" value="${f.concurrency ?? ""}" /><div class="hint">Leave blank to use the <code class="code">/system/capacity</code> recommendation. An explicit value always wins.</div></div>
+      <div class="field"><label for="setup-concurrency">Max concurrency</label><input id="setup-concurrency" type="number" min="1" max="64" placeholder="recommended (${fmtNum(concurrency.recommended || concurrency.value)})" value="${f.concurrency ?? ""}" /><div class="hint">Leave blank to use the recommended slot count.</div></div>
       <div class="field"><span class="kicker">Concurrency source</span><div class="estimate-box"><strong class="mono">${fmtNum(concurrency.value)} · ${esc(concurrency.source)}</strong><span class="muted small">${esc(concurrency.reason)}</span></div></div>
     </div>
     ${concurrency.source === "default" ? `<div class="notice warn mt-4"><div><strong>Capacity has no usable recommendation right now.</strong> ${esc(concurrency.reason)}</div></div>` : ""}
-    <div class="notice info mt-8"><div><strong>Auto-concurrency does not change the worker.</strong> The review uses the capacity recommendation when you leave concurrency blank. Applying the worker limit is a separate, explicitly confirmed action in the system panel; a planned or running run is never rewritten.</div></div>
     ${warnings.length ? `<div class="notice warn mt-4"><div>${warnings.map(esc).join("<br/>")}</div></div>` : ""}
-    <div class="notice info mt-12"><div><strong>Start returns immediately.</strong> The API saves a durable setup job, answers <code class="code">202</code>, and the worker resolves, gates, freezes, plans, and queues the run. This page polls the saved session, so it can be closed or reloaded without losing the setup. A start that takes longer than five minutes does not time out the client.</div></div>
     ${setupActions(true, "start")}
   </div>`;
 }
@@ -2768,7 +2860,7 @@ function setupStartingView() {
       ${SETUP_PHASE_ORDER.map((name, index) => `<div class="setup-stage ${index === activeIndex ? "active" : index < activeIndex ? "done" : ""}"><span class="stage-dot"></span><span>${esc(SETUP_PHASE_LABELS[name])}</span></div>`).join("")}
     </div>
     ${cancelRequested ? `<div class="notice warn mt-16"><div>Cancel requested. The job stops at the next phase boundary; a blocking clone or gate call cannot be interrupted mid-call.</div></div>` : ""}
-    <div class="muted small mt-16">Phase is server truth (<code class="code">session.job.phase</code>), not client state. Polling <code class="code">GET /setup/sessions/${esc(s.sessionId || "…")}</code> every 1.5s. Reloading this page resumes from the same job.</div>
+    <div class="muted small mt-16">You can reload this page to return to the same setup.</div>
     <div class="flex gap-8 mt-16 wrap">
       ${active && !cancelRequested && s.sessionId ? `<button type="button" class="btn btn-small btn-ghost" data-setup-cancel>Cancel setup</button>` : ""}
       <a class="btn btn-small" href="#/runs">Leave and open runs</a>
@@ -2948,10 +3040,10 @@ function bindSetupStep(step) {
     s.formError = "";
     resetSetupTest();
     s.form.provider = event.target.value;
+    clearSetupCredentials();
     const provider = setupProvider();
     const models = provider?.models || [];
-    s.form.baseUrl = provider?.base_url || "";
-    s.form.apiKeyEnv = provider?.api_key_env || "";
+    s.form.baseUrl = models[0]?.base_url || s.form.baseUrl;
     s.form.modelRef = models[0]?.ref || "";
     s.form.modelMode = models.length ? "configured" : "custom";
     renderSetup(s.sessionId);
@@ -2972,7 +3064,16 @@ function bindSetupStep(step) {
     if (s.form.useEnvKey && !s.form.apiKeyEnv) s.form.apiKeyEnv = setupProvider()?.api_key_env || "";
     renderSetup(s.sessionId);
   });
-  ["#setup-api-key", "#setup-api-key-env", "#setup-base-url", "#setup-model-input", "#setup-model-select"].forEach((selector) => {
+  $("#setup-model-select")?.addEventListener("change", (event) => {
+    const previous = selectedSetupModel()?.endpoint_id;
+    s.form.modelRef = event.target.value;
+    const next = selectedSetupModel();
+    if (previous !== next?.endpoint_id) clearSetupCredentials();
+    s.form.baseUrl = next?.base_url || "";
+    resetSetupTest();
+    renderSetup(s.sessionId);
+  });
+  ["#setup-api-key", "#setup-api-key-env", "#setup-base-url", "#setup-model-input"].forEach((selector) => {
     $(selector)?.addEventListener("input", () => {
       captureSetupStep(3);
       resetSetupTest();
@@ -3046,7 +3147,11 @@ function captureSetupStep(step) {
     if ($("#setup-provider")) f.provider = $("#setup-provider").value;
     if ($("#setup-model-select")) f.modelRef = $("#setup-model-select").value;
     if ($("#setup-model-input")) f.modelRef = $("#setup-model-input").value.trim();
-    if ($("#setup-base-url")) f.baseUrl = $("#setup-base-url").value.trim();
+    if ($("#setup-base-url")) {
+      const next = $("#setup-base-url").value.trim();
+      if (setupUrlIdentity(next) !== setupUrlIdentity(f.baseUrl)) clearSetupCredentials();
+      f.baseUrl = next;
+    }
     if ($("#setup-api-key")) {
       const typed = $("#setup-api-key").value;
       if (typed) f.apiKey = typed;
@@ -3057,6 +3162,8 @@ function captureSetupStep(step) {
     if ($("#setup-trials")) f.trialsPerTask = Number($("#setup-trials").value || 1);
     if ($("#setup-repeats")) f.verificationRepeats = Number($("#setup-repeats").value || 2);
     if ($("#setup-max-usd")) f.maxUsd = $("#setup-max-usd").value === "" ? null : Number($("#setup-max-usd").value);
+    if ($("#setup-max-prompt")) f.maxPromptTokens = $("#setup-max-prompt").value === "" ? null : Number($("#setup-max-prompt").value);
+    if ($("#setup-max-completion")) f.maxCompletionTokens = $("#setup-max-completion").value === "" ? null : Number($("#setup-max-completion").value);
     if ($("#setup-wall-clock")) f.maxWallClockS = $("#setup-wall-clock").value === "" ? null : Number($("#setup-wall-clock").value);
     if ($("#setup-concurrency")) f.concurrency = $("#setup-concurrency").value === "" ? null : Number($("#setup-concurrency").value);
   }
@@ -3089,7 +3196,9 @@ function validateSetupStep(step) {
   } else if (step === 5) {
     if (!(Number(f.trialsPerTask) >= 1 && Number(f.trialsPerTask) <= 50)) error = "Trials per task must be between 1 and 50.";
     else if (!(Number(f.verificationRepeats) >= 1 && Number(f.verificationRepeats) <= 10)) error = "Verifier repeats must be between 1 and 10.";
-    else if (f.maxUsd !== null && f.maxUsd !== undefined && !(Number(f.maxUsd) > 0)) error = "Budget must be greater than zero, or left blank.";
+    else if (f.maxUsd !== null && !(Number(f.maxUsd) >= 0)) error = "Budget must be zero or greater, or left blank.";
+    else if (f.maxUsd === 0 && (costStatusOf(selectedSetupModel()?.cost_status) !== "KNOWN_FREE" || f.assistantHarness !== "builtin")) error = "A zero-dollar budget requires a configured known-free model and built-in setup.";
+    else if ([f.maxPromptTokens, f.maxCompletionTokens].some((value) => value !== null && (!Number.isSafeInteger(value) || value < 1))) error = "Token caps must be positive whole numbers, or left blank.";
     else if (f.maxWallClockS !== null && f.maxWallClockS !== undefined && !(Number(f.maxWallClockS) >= 1 && Number(f.maxWallClockS) <= 604800)) error = "Max wall clock must be between 1 and 604800 seconds.";
     else if (f.concurrency !== null && f.concurrency !== undefined && !(Number(f.concurrency) >= 1 && Number(f.concurrency) <= 64)) error = "Max concurrency must be between 1 and 64, or left blank for the capacity recommendation.";
   }
@@ -3116,6 +3225,8 @@ function setupPayload() {
     trials_per_task: Number(f.trialsPerTask || 1),
     verification_repeats: Number(f.verificationRepeats || 2),
     max_usd: f.maxUsd === null || f.maxUsd === undefined || f.maxUsd === "" ? null : Number(f.maxUsd),
+    max_prompt_tokens: f.maxPromptTokens,
+    max_completion_tokens: f.maxCompletionTokens,
     max_wall_clock_s: f.maxWallClockS === null || f.maxWallClockS === undefined || f.maxWallClockS === "" ? null : Number(f.maxWallClockS),
     concurrency: f.concurrency === null || f.concurrency === undefined || f.concurrency === "" ? null : Number(f.concurrency),
     auto_start: false,
@@ -3501,6 +3612,7 @@ function setupSessionBody(session) {
           ${job.cancel_requested ? `<div class="flex between gap-8 mt-4"><span class="muted">cancel</span><span class="small">requested — stops at the next phase boundary</span></div>` : ""}
         </div>
         ${session.warnings?.length ? `<div class="notice warn mt-12"><div>${session.warnings.map(esc).join("<br/>")}</div></div>` : ""}
+        ${session.assistant_diagnostic?.fallback ? `<div class="notice warn mt-12" role="status"><div><strong>Setup assistant fell back to the scanner.</strong> ${esc({invalid_output: "The assistant returned no usable setup proposal.", unavailable: "The assistant was unavailable.", timeout: "The assistant timed out."}[session.assistant_diagnostic.status] || "The proposal could not be used.")}</div></div>` : ""}
         ${error ? `<div class="notice danger mt-12" role="alert"><div><strong>${esc(error.title || "Setup failed")}</strong><div class="mt-4">${esc(error.detail || "")}</div>${Object.entries(error.fields || {}).map(([key, value]) => `<div class="flex between gap-8 mt-4"><span class="mono tiny">${esc(key)}</span><span class="small">${esc(String(value))}</span></div>`).join("")}</div></div>` : ""}
         ${gates.length ? `<div class="kicker mt-16">Onboarding gates</div><div class="gate-list mt-8">${gates.map((g) => `<div class="gate-row"><span class="gate-dot ${esc(g.status)}">${g.status === "pass" ? "✓" : g.status === "fail" ? "×" : "·"}</span><div><div class="gate-name">${esc(g.id || g.gate_id)}</div><div class="gate-detail">${esc(g.detail || "")}</div></div></div>`).join("")}</div>` : ""}
         ${setupSessionActions(session)}
@@ -3616,7 +3728,7 @@ async function renderHandoff() {
 
   app.innerHTML = `
     <div class="page-head">
-      <div><div class="eyebrow">v2 handoff</div><h1>Repository in, measured run out</h1><div class="sub">One call clones the exact commit, runs deterministic onboarding gates, freezes a manifest, plans and starts a run, then optionally repairs and verifies. The handoff agent proposes; gates dispose.</div></div>
+      <div><h1>Handoff</h1><p class="sub">Start an evaluation in one request.</p></div>
       <a class="btn" href="#/onboard">Manual onboarding</a>
     </div>
 
@@ -3818,7 +3930,7 @@ async function renderNewRun(query) {
   const chosen = bmvs.find((b) => b.benchmark_version_id === selectedBmv) || bmvs[0];
   const tasks = chosen?.tasks || [];
   app.innerHTML = `
-    <div class="page-head"><div><div class="eyebrow">New measurement</div><h1>Plan a run</h1><div class="sub">A run is immutable: harness manifest, benchmark digest, task subset, model arms, budget, retries, and verifier repeats. Change any of them and it is a new run.</div></div><a class="btn" href="#/onboard">Onboard a harness</a></div>
+    <div class="page-head"><div><h1>Plan a run</h1><p class="sub">Choose a frozen harness, benchmark tasks, and models.</p></div><a class="btn" href="#/onboard">Onboard a harness</a></div>
     ${!frozen.length ? `<div class="empty"><div class="icon">◌</div><h3>No frozen harness</h3><p>A run requires a frozen manifest. Onboard a repo and freeze it first, or run the demo which does both.</p><div class="flex gap-8" style="justify-content:center"><a class="btn btn-primary" href="#/onboard">Onboard</a><button class="btn" id="demo-btn">Run demo</button></div></div>` : `
     <div class="split">
       <div>
@@ -3843,7 +3955,7 @@ async function renderNewRun(query) {
             <div class="field"><label for="run-concurrency">Max concurrency</label><input id="run-concurrency" type="number" min="1" value="2" /></div>
           </div>
           <div class="form-row">
-            <div class="field"><label for="run-budget">Budget (USD)</label><input id="run-budget" type="number" min="0" step="0.5" value="5" /></div>
+            <div class="field"><label for="run-budget">Model budget (USD)</label><input id="run-budget" type="number" min="0" step="any" value="5" aria-describedby="run-budget-hint" /><div class="hint" id="run-budget-hint">Leave blank for token limits only.</div></div>
             <div class="field"><label for="run-prompt-cap">Prompt token cap</label><input id="run-prompt-cap" type="number" min="0" value="2000000" /></div>
           </div>
           <details class="mt-8"><summary class="muted small">Advanced metadata / fault injection</summary><div class="field mt-8"><textarea id="run-metadata" aria-label="Advanced metadata and fault injection JSON" placeholder='{"inject": {"oom": {"trial_index": 2}}}'></textarea><div class="hint">Fixture-only fault injection. Planted failures are disclosed in the report.</div></div></details>
@@ -3874,7 +3986,7 @@ function selectedRunValues() {
     trials: Number($("#run-trials")?.value || 1),
     repeats: Number($("#run-repeats")?.value || 2),
     concurrency: Number($("#run-concurrency")?.value || 2),
-    budget: Number($("#run-budget")?.value || 5),
+    budget: $("#run-budget")?.value === "" ? null : Number($("#run-budget")?.value ?? 5),
     promptCap: Number($("#run-prompt-cap")?.value || 2000000),
     metadata: $("#run-metadata")?.value?.trim() || "",
   };
@@ -4043,18 +4155,20 @@ async function renderBenchmarks() {
   const app = pageHost(gen);
   if (!app) return;
   app.innerHTML = `
-    <div class="page-head"><div><div class="eyebrow">Catalog</div><h1>Benchmarks</h1><div class="sub">A benchmark is an immutable version, not a name. Runs cite the digest. Registration and health run as jobs with real phases; broken tasks stay visible.</div></div><div class="flex gap-8 wrap"><button class="btn btn-primary" id="register-benchmark">Register benchmark</button><a class="btn" href="#/new-run">Use in run</a></div></div>
+    <div class="page-head"><div><h1>Benchmarks</h1></div><button class="btn btn-primary" id="register-benchmark">Register benchmark</button></div>
     ${benchmarkJobPanel(state.benchmarkJob)}
-    ${data.items.length ? `<div class="grid cols-2">${data.items.map((item) => {
+    ${data.items.length ? `<div class="catalog-list">${data.items.map((item) => {
       const b = item.benchmark, latest = item.latest, v = item.versions[0];
       const broken = (latest?.tasks || []).filter((t) => t.health === "broken");
-      return `<div class="card card-hover">
-        <div class="flex between center"><div><div class="kicker">license ${esc(b.license)}</div><div class="card-title">${esc(b.name)} <span class="faint">@${esc(v?.version || "")}</span></div><div class="card-sub">${esc(b.description || "")}</div></div>${badge(latest?.version?.health || "unknown")}</div>
-        <div class="flex gap-6 mt-12 wrap"><span class="badge plain">${esc(v?.verifier_mode || "")}</span><span class="badge plain">${v?.task_count || 0} tasks</span><span class="badge plain">${short(latest?.version?.digest, 12)}</span>${broken.length ? `<span class="badge fail">${broken.length} broken</span>` : ""}</div>
-        ${broken.length ? `<div class="notice danger mt-12"><div>${broken.length} task(s) failed health gates. They stay excluded from scored runs until fixed.</div></div>` : ""}
-        <div class="table-wrap mt-12"><table><thead><tr><th>Task</th><th>Mode</th><th>Health</th><th>Difficulty</th><th></th></tr></thead><tbody>${(latest?.tasks || []).map((t) => `<tr><td><strong>${esc(t.task_id)}</strong><div class="faint tiny">${esc(String(t.instruction || "").slice(0, 90))}</div>${t.health === "broken" ? benchmarkHealthDetail(t) : ""}</td><td class="mono tiny">${esc(t.verifier_mode)}</td><td>${badge(t.health || "unknown")}</td><td>${esc(t.metadata?.difficulty || "—")}</td><td class="right"><a class="btn btn-small" href="#/new-run?benchmark=${encodeURIComponent(latest.version.benchmark_version_id)}">Use</a></td></tr>`).join("")}</tbody></table></div>
-        <div class="flex between center gap-8 mt-12 wrap"><div class="muted tiny">source ${esc(b.source)} · version ${esc(v?.version || "")} · ${esc(v?.health || "unknown")}</div><button class="btn btn-small" data-health-benchmark="${esc(b.benchmark_id)}" data-health-version="${esc(v?.version || "")}">Run health gates</button></div>
-      </div>`;
+      return `<section class="catalog-entry">
+        <div class="catalog-head"><div><h2>${esc(b.name)} <span class="muted">${esc(v?.version || "")}</span></h2><p>${fmtNum(v?.task_count || 0)} tasks · ${esc(v?.verifier_mode || "Unknown verifier")} · ${esc(b.license)}${broken.length ? ` · ${fmtNum(broken.length)} broken` : ""}</p></div>
+          <div class="flex center gap-8 wrap">${badge(latest?.version?.health || "unknown")}${latest?.version ? `<a class="btn btn-small" href="#/new-run?benchmark=${encodeURIComponent(latest.version.benchmark_version_id)}">Use in run</a>` : ""}</div></div>
+        <details><summary>Tasks and health checks</summary>
+          ${broken.length ? `<p class="muted small">Broken tasks stay outside scored runs until they pass health checks.</p>` : ""}
+          <div class="table-wrap mt-8"><table><thead><tr><th>Task</th><th>Verifier</th><th>Health</th><th>Difficulty</th></tr></thead><tbody>${(latest?.tasks || []).map((t) => `<tr><td><strong>${esc(t.task_id)}</strong><div class="muted small">${esc(String(t.instruction || "").slice(0, 90))}</div>${t.health === "broken" ? benchmarkHealthDetail(t) : ""}</td><td>${esc(t.verifier_mode)}</td><td>${badge(t.health || "unknown")}</td><td>${esc(t.metadata?.difficulty || "—")}</td></tr>`).join("")}</tbody></table></div>
+          <div class="flex between center gap-8 mt-12 wrap"><div class="muted small">${esc(b.source)} · ${esc(short(latest?.version?.digest, 12))}</div><button class="btn btn-small" data-health-benchmark="${esc(b.benchmark_id)}" data-health-version="${esc(v?.version || "")}">Run health gates</button></div>
+        </details>
+      </section>`;
     }).join("")}</div>` : `<div class="empty"><h3>No benchmarks registered</h3><p>Register a local suite or register Terminal-Bench task directories.</p></div>`}`;
   $("#register-benchmark")?.addEventListener("click", registerBenchmarkModal);
   $$("[data-health-benchmark]").forEach((button) => button.addEventListener("click", () => runBenchmarkHealth(button.dataset.healthBenchmark, button.dataset.healthVersion)));
@@ -4070,21 +4184,20 @@ async function renderModels() {
   const byEndpoint = {};
   data.items.forEach((m) => { (byEndpoint[m.endpoint_id] ||= { endpoint: endpoints.items.find((e) => e.endpoint_id === m.endpoint_id), models: [] }).models.push(m); });
   app.innerHTML = `
-    <div class="page-head"><div><div class="eyebrow">Inference</div><h1>Models</h1><div class="sub">Model endpoints are separate from compute. Keys are references, never values; the sandbox only ever sees a placeholder.</div></div><button class="btn btn-primary" id="add-endpoint">Add endpoint</button></div>
-    <div class="grid cols-2">
+    <div class="page-head"><div><h1>Models</h1></div><button class="btn btn-primary" id="add-endpoint">Add endpoint</button></div>
+    <div class="catalog-list">
       ${Object.entries(byEndpoint).map(([id, group]) => {
         const e = group.endpoint || {};
-        return `<div class="card">
-          <div class="flex between center"><div><div class="kicker">${esc(e.provider || "")}</div><div class="card-title">${esc(e.label || id)}</div><div class="card-sub mono tiny">${esc(id)}</div></div><div class="flex gap-6">${e.key_present ? '<span class="badge pass">key ref</span>' : '<span class="badge plain">no key</span>'}</div></div>
+        return `<section class="catalog-entry">
+          <div class="catalog-head"><div><h2>${esc(e.label || id)}</h2><p>${esc(e.provider || "")} · ${e.key_present ? "Key configured" : "No key configured"}</p></div><button class="btn btn-small" data-test-endpoint="${esc(id)}">Test connection</button></div>
           <div class="table-wrap mt-12"><table><thead><tr><th>Model</th><th>Context</th><th>Price</th><th>Source</th></tr></thead><tbody>${group.models.map((m) => `<tr><td><strong>${esc(m.model_id)}</strong><div class="faint tiny">${esc(m.model_label)}</div></td><td class="mono tiny">${fmtNum(m.context_length)}</td><td>${costBadge(m.cost_status ?? (m.price_known ? "KNOWN" : "UNKNOWN"))}</td><td class="mono tiny">${esc(m.pricing_source)}</td></tr>`).join("")}</tbody></table></div>
-          <div class="flex between center gap-8 mt-12 wrap">
-            <div class="muted tiny">${esc(e.base_url || "")}${e.key_source ? ` · key source ${esc(e.key_source)}` : ""}</div>
-            <div class="flex gap-6 wrap"><button class="btn btn-small" data-test-endpoint="${esc(id)}">Test connection</button><button class="btn btn-small" data-probe="${esc(id)}">Probe endpoint</button>${group.models.length ? `<button class="btn btn-small btn-ghost" data-delete-key="${esc(id)}" ${e.key_present ? "" : "disabled"}>Delete key</button>` : ""}</div>
-          </div>
-        </div>`;
+          <details class="mt-12"><summary>Endpoint details</summary>
+            <p class="muted small">${esc(e.base_url || "")}${e.key_source ? ` · key source ${esc(e.key_source)}` : ""}</p>
+            <div class="flex gap-6 wrap"><button class="btn btn-small" data-probe="${esc(id)}">Probe endpoint</button>${e.key_present ? `<button class="btn btn-small btn-ghost" data-delete-key="${esc(id)}">Delete key</button>` : ""}</div>
+          </details>
+        </section>`;
       }).join("")}
     </div>
-    <div class="card mt-16"><div class="kicker">Credential rule</div><div class="muted small mt-8">Register an endpoint with an environment variable name (for example <code class="code">OPENROUTER_API_KEY</code>). Benchy resolves it at use time and records only the reference. The per-trial gateway holds the real key; the harness receives <code class="code">benchy-gateway</code> as a placeholder.</div></div>
   `;
   $("#add-endpoint")?.addEventListener("click", addEndpointModal);
   $$("[data-probe]").forEach((b) => b.addEventListener("click", async () => { try { const r = await api("/models:probe", { method: "POST", body: { endpoint_id: b.dataset.probe } }); toast(r.ok ? `Probe OK · ${r.models?.length || 0} models` : `Probe failed: ${r.error}`, r.ok ? "ok" : "error", 7000); } catch (err) { toast(err.message, "error"); } }));
@@ -4137,11 +4250,11 @@ async function renderHarnesses() {
   if (!app) return;
   state.harnesses = data.items;
   app.innerHTML = `
-    <div class="page-head"><div><div class="eyebrow">Frozen execution contracts</div><h1>Harnesses</h1><div class="sub">A manifest describes install, entrypoint, headless behavior, model contract, artifacts, and resources. Only a frozen manifest can be used in a run.</div></div><a class="btn btn-primary" href="#/onboard">Onboard a repo</a></div>
+    <div class="page-head"><div><h1>Harnesses</h1></div><a class="btn btn-primary" href="#/onboard">Onboard repository</a></div>
     ${data.items.length ? `<div class="grid cols-2">${data.items.map((h) => `<div class="card card-hover">
       <div class="flex between center"><div><div class="kicker">${esc(h.source?.repo_url || "")}</div><div class="card-title">${esc(h.name)} <span class="faint">${esc(h.version)}</span></div><div class="card-sub mono tiny">${esc(h.manifest_id)} · ${short(h.content_hash, 16)}</div></div>${badge(h.status)}</div>
       <div class="flex gap-6 mt-12 wrap"><span class="badge plain">${esc(h.manifest?.test || h.manifest?.capabilities?.network ? "network" : "no egress")}</span><span class="badge plain">${esc(h.engine || "process")}</span><span class="badge plain">${h.manifest?.capabilities?.timeout_s || "?"}s timeout</span><span class="badge ${h.confidence >= 0.8 ? "pass" : "warn"}">${Math.round((h.confidence || 0) * 100)}% confidence</span></div>
-      <div class="gate-list mt-12">${(h.gates || []).slice(0, 9).map((g) => `<div class="gate-row"><span class="gate-dot ${g.status}">${g.status === "pass" ? "✓" : g.status === "fail" ? "×" : "·"}</span><div><span class="gate-name">${esc(g.id)}</span></div></div>`).join("")}</div>
+      ${(h.gates || []).length ? `<details class="mt-12"><summary>${h.gates.filter((gate) => gate.status === "pass").length}/${h.gates.length} setup checks passed</summary><div class="gate-list mt-8">${h.gates.map((g) => `<div class="gate-row"><span class="gate-dot ${esc(g.status)}">${g.status === "pass" ? "✓" : g.status === "fail" ? "×" : "·"}</span><span class="gate-name">${esc(g.id)}</span></div>`).join("")}</div></details>` : ""}
       ${h.unsupported_reason ? `<div class="notice danger mt-12"><div>${esc(h.unsupported_reason)}</div></div>` : ""}
       <div class="flex gap-8 mt-12">${h.status === "frozen" ? `<a class="btn btn-small btn-primary" href="#/new-run?harness=${encodeURIComponent(h.manifest_id)}">Use in run</a>` : ""}<a class="btn btn-small" href="#/onboard">Re-onboard</a><button class="btn btn-small" data-harness="${esc(h.manifest_id)}">View manifest</button></div>
     </div>`).join("")}</div>` : `<div class="empty"><div class="icon">◌</div><h3>No harness manifests</h3><p>Connect a repo. The demo fixture proves the onboarding path without network.</p><a class="btn btn-primary" href="#/onboard">Onboard</a></div>`}`;
@@ -4196,12 +4309,12 @@ async function renderAgents() {
   state.agents = data.items;
   const proposals = details.filter((d) => d && d.proposal).map((d) => d.proposal);
   app.innerHTML = `
-    <div class="page-head"><div><div class="eyebrow">Bounded automation</div><h1>Agents</h1><div class="sub">Benchy ships one bounded deterministic onboarding agent (kind <code class="code">onboarding</code>). It proposes a harness manifest; nine deterministic gates decide whether it can freeze. Repair in v2 is the deterministic guardian exposed on the run page, and reports are generated from persisted evidence — neither is an LLM agent run.</div></div><a class="btn" href="#/onboard">Onboard a repo</a></div>
+    <div class="page-head"><div><h1>Agents</h1></div><a class="btn" href="#/onboard">Onboard repository</a></div>
 
     <div class="section-head"><div><h2>Proposals</h2><div class="sub">Human review of agent proposals. Approval records the decision; applying a recipe patch is not implemented in v2.</div></div></div>
     ${proposals.length ? `<div class="grid cols-2">${proposals.map(proposalCard).join("")}</div>` : `<div class="empty"><h3>No proposals yet</h3><p>Onboarding a repo records a HARNESS_MANIFEST proposal. Agent traces and proposals appear here.</p><a class="btn" href="#/onboard">Onboard a repo</a></div>`}
 
-    <div class="section-head"><div><h2>Agent runs</h2><div class="sub">Typed tools, budgets, sandbox, structured output. Click a row for the trace.</div></div></div>
+    <div class="section-head"><h2>Agent runs</h2></div>
     ${data.items.length ? `<div class="panel flush"><div class="table-wrap"><table><thead><tr><th>Agent run</th><th>Kind</th><th>Status</th><th>Steps</th><th>Tokens</th><th>Cost</th><th>Created</th></tr></thead><tbody>${data.items.map((a) => `<tr data-agent="${esc(a.agent_run_id)}" style="cursor:pointer"><td class="mono tiny">${esc(a.agent_run_id)}</td><td>${esc(a.kind)}</td><td>${badge(a.status)}</td><td class="mono">${a.steps.length}</td><td class="mono">${fmtNum(a.prompt_tokens + a.completion_tokens)}</td><td class="mono">${fmtMoney(a.cost_usd)}</td><td class="mono tiny">${relTime(a.created_at)}</td></tr>`).join("")}</tbody></table></div></div>` : `<div class="empty"><div class="icon">◌</div><h3>No agent runs</h3><p>Agent traces appear when you onboard a harness.</p><a class="btn btn-primary" href="#/onboard">Onboard a repo</a></div>`}`;
   $$("[data-agent]").forEach((row) => row.addEventListener("click", () => showAgent(row.dataset.agent)));
   $$("[data-proposal-approve]").forEach((b) => b.addEventListener("click", () => reviewProposal(b.dataset.proposalApprove, "approve")));
@@ -4224,15 +4337,15 @@ async function renderSettings() {
   const app = pageHost(gen);
   if (!app) return;
   app.innerHTML = `
-    <div class="page-head"><div><div class="eyebrow">Local control</div><h1>Settings</h1><div class="sub">Benchy is local-first. State, artifacts, and evidence live on this machine; the API binds loopback by default.</div></div></div>
-    <div class="split-even">
+    <div class="page-head"><div><h1>Settings</h1></div></div>
+    <div class="split-even settings-layout">
       <div class="card">
         <div class="kicker">Runtime</div>
         <div class="small mt-8"><div class="flex between"><span class="muted">execution</span><span class="mono">${esc(s.runtime)}</span></div><div class="flex between mt-4"><span class="muted">isolated</span><span class="mono">${s.isolated ? "yes (docker)" : "no (local process)"}</span></div><div class="flex between mt-4"><span class="muted">worker</span><span class="mono">${s.worker_running ? "running" : "stopped"}</span></div><div class="flex between mt-4"><span class="muted">lease TTL</span><span class="mono">${s.lease_ttl_s}s</span></div><div class="flex between mt-4"><span class="muted">project</span><span class="mono">${esc(s.project_id)}</span></div></div>
         ${!s.isolated ? `<div class="notice warn mt-12"><div>Local process mode is convenient but not a security boundary. Install Docker and set <code class="code">BENCHY_RUNTIME=docker</code> for isolated scored runs.</div></div>` : ""}
       </div>
-      <div class="card">
-        <div class="kicker">Concurrency</div>
+      <div class="card settings-editable">
+        <h2 class="card-title">Concurrency</h2>
         <div class="field mt-8"><label for="set-workers">Max workers</label><input id="set-workers" type="number" min="1" max="64" value="${s.max_workers}" /></div>
         <div class="field"><label for="set-delay">Simulation step delay (s)</label><input id="set-delay" type="number" min="0" step="0.01" value="0.02" /></div>
         <button class="btn btn-primary" id="save-settings">Save</button>
@@ -4268,7 +4381,7 @@ async function renderCompare() {
   const leftId = state.compare.left || complete[0]?.run_id || "";
   const rightId = state.compare.right || complete[1]?.run_id || "";
   app.innerHTML = `
-    <div class="page-head"><div><div class="eyebrow">Paired comparison</div><h1>Compare runs</h1><div class="sub">Matched task by task. Unpaired tasks are called out, never counted as wins or losses. One trial is a description, not a significance claim.</div></div></div>
+    <div class="page-head"><div><h1>Compare runs</h1><p class="sub">Compare results for tasks shared by two runs.</p></div></div>
     ${complete.length < 2 ? `<div class="empty"><div class="icon">⇄</div><h3>Need two completed runs</h3><p>Run the demo twice, or run a model sweep on the same benchmark version.</p><a class="btn btn-primary" href="#/new-run">New run</a></div>` : `
     <div class="compare-grid">
       <div class="compare-card"><div class="kicker">Run A</div><select id="cmp-left" aria-label="Compare run A">${complete.map((r) => `<option value="${esc(r.run_id)}" ${r.run_id === leftId ? "selected" : ""}>${esc(r.run_id)} · ${esc(r.harness?.name || "")}</option>`).join("")}</select><div id="cmp-left-body" class="mt-12"></div></div>
@@ -4300,9 +4413,10 @@ async function renderCompare() {
         return `<tr><td><strong>${esc(id)}</strong></td><td>${taskCell(a)}</td><td>${taskCell(b)}</td><td class="${delta > 0 ? "delta-up" : delta < 0 ? "delta-down" : "delta-flat"} mono">${delta > 0 ? "+" : ""}${delta}</td></tr>`;
       });
       const dc = (ra.cost.evaluated_usd ?? 0) - (rb.cost.evaluated_usd ?? 0);
+      const scoreDelta = ra.denominator.score == null || rb.denominator.score == null ? null : (ra.denominator.score - rb.denominator.score) * 100;
       const costDeltaUnknown = costStatusOf(ra.cost.cost_status) === "UNKNOWN" || costStatusOf(rb.cost.cost_status) === "UNKNOWN";
       currentResult.innerHTML = `<div class="grid cols-4 mb-16">
-        <div class="card"><div class="kicker">Delta pass rate</div><div class="stat-value mono">${(ra.denominator.score ?? 0) - (rb.denominator.score ?? 0) >= 0 ? "+" : ""}${(((ra.denominator.score ?? 0) - (rb.denominator.score ?? 0)) * 100).toFixed(1)}pp</div><div class="stat-label">A minus B</div></div>
+        <div class="card"><div class="kicker">Pass-rate difference</div><div class="stat-value mono">${scoreDelta == null ? "—" : `${scoreDelta >= 0 ? "+" : ""}${scoreDelta.toFixed(1)} pp`}</div><div class="stat-label">A minus B</div></div>
         <div class="card"><div class="kicker">Delta cost</div><div class="stat-value mono">${costDeltaUnknown ? "unknown" : `${dc >= 0 ? "+" : ""}${fmtMoney(dc)}`}</div><div class="stat-label">${fmtCost(ra.cost.evaluated_usd, ra.cost.cost_status, ra.cost.price_known)} vs ${fmtCost(rb.cost.evaluated_usd, rb.cost.cost_status, rb.cost.price_known)}</div></div>
         <div class="card"><div class="kicker">Unpaired</div><div class="stat-value mono">${ids.filter((id) => !mapA[id] || !mapB[id]).length}</div><div class="stat-label">excluded from win/loss</div></div>
         <div class="card"><div class="kicker">Evidence</div><div class="small mt-8"><a class="link" href="#/runs/${encodeURIComponent(l)}">A report</a><br/><a class="link" href="#/runs/${encodeURIComponent(r)}">B report</a></div></div>

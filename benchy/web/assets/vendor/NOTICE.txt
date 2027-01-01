@@ -1,0 +1,16 @@
+Benchy's optional workspace artwork uses the following unmodified browser files.
+
+Three.js 0.180.0, npm package three@0.180.0
+three.core.min.js and three.module.min.js
+License: MIT, see THREE-LICENSE.txt
+Source: https://github.com/mrdoob/three.js/tree/r180
+
+GSAP 3.13.0, npm package gsap@3.13.0
+gsap-core.js
+License: GSAP Standard License, separate from Benchy's MIT license
+Terms: https://gsap.com/standard-license/
+
+Inter, shared with the packaged Benchy kernel site
+../inter.woff2
+License: SIL Open Font License 1.1, see INTER-LICENSE.txt
+Source: https://github.com/rsms/inter
